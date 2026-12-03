@@ -9,7 +9,7 @@ body {
 }
 
 main {
-  max-width: 76rem;
+  max-width: 56rem;
   margin: 0 auto;
   padding: clamp(1rem, 5vw, 4rem);
 }
@@ -23,3 +23,36 @@ h1 {
 p {
   margin: 0;
 }
+
+h2 { margin: 2rem 0 0.6rem; }
+h3 { margin: 0 0 0.35rem; font-size: 1.05rem; }
+
+.search, .card {
+  background: #fff;
+  border: 1px solid #d5dddd;
+  border-radius: 0.65rem;
+  padding: 1rem;
+  margin: 0.75rem 0;
+}
+
+.search { display: grid; gap: .55rem; }
+.input-row, .actions { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; }
+.input-row input { flex: 1 1 16rem; min-width: 0; }
+.search > label { font-weight: 600; }
+input, button, select { font: inherit; }
+input:not([type="checkbox"]), select, button {
+  border-radius: .35rem;
+  border: 1px solid #829393;
+  padding: .5rem .65rem;
+}
+select { max-width: 100%; }
+button { cursor: pointer; color: white; background: #165853; }
+button:disabled { cursor: default; opacity: .6; }
+.permission { display: flex; align-items: baseline; gap: .45rem; }
+.permission input { flex-shrink: 0; }
+.search > .permission, .muted { color: #4a5f5e; font-weight: 400; }
+.actions { margin-top: .5rem; }
+a, .link { color: #135652; }
+.link { border: 0; background: transparent; padding-left: 0; text-decoration: underline; }
+.answer { font-size: 1.3rem; font-weight: 650; }
+blockquote { white-space: pre-line; margin: 0.75rem 0; padding-left: .75rem; border-left: 3px solid #86aaa6; }

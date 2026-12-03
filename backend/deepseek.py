@@ -1,7 +1,7 @@
 import json
 import os
 from http.client import HTTPException, HTTPSConnection
-from typing import Any
+from typing import Any, Optional
 
 from pydantic import BaseModel
 
@@ -35,6 +35,7 @@ def request_json(
     *,
     instructions: str,
     approved_fragment_ids: frozenset[str] = frozenset(),
+    question: Optional[str] = None,
 ) -> ModelResponse:
     mode = os.getenv("DEEPSEEK_MODE", "mock")
     if mode == "mock":
@@ -53,6 +54,9 @@ def request_json(
     key = os.getenv("DEEPSEEK_API_KEY")
     if not key:
         raise ValueError("Set DEEPSEEK_API_KEY in the process environment.")
+    user_data: dict[str, Any] = {"fragments": [fragment.model_dump() for fragment in fragments]}
+    if question is not None:
+        user_data["question"] = question
     body = {
         "model": os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
         "messages": [
@@ -60,7 +64,7 @@ def request_json(
             {
                 "role": "user",
                 "content": json.dumps(
-                    {"fragments": [fragment.model_dump() for fragment in fragments]},
+                    user_data,
                     ensure_ascii=False,
                 ),
             },

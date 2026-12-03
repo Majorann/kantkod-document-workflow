@@ -4,8 +4,12 @@ from typing import Union
 from uuid import uuid4
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
+from .core.document_relationships import Relationship, find_relationships
+from .core.document_search import SearchRequest, SearchResult, search
+from .core.filing import CaseAssignment, CaseInventory, assign, case_catalog, inventory
+from .core.library import Document, DocumentCard, get_library
 from .schemas import AnalysisRequest, AnalysisResult, AnalysisState
 
 
@@ -63,3 +67,63 @@ async def get_result(analysis_id: str) -> Union[AnalysisResult, Response]:
     if analysis.state == "running":
         return JSONResponse(analysis.model_dump(), status_code=202)
     return mock_results[analysis.dataset_id].model_copy(update={"analysis_id": analysis_id})
+
+
+def library_or_error() -> dict[str, Document]:
+    try:
+        return get_library()
+    except (OSError, ValueError):
+        raise HTTPException(status_code=503, detail="Не удалось загрузить локальную библиотеку.") from None
+
+
+@app.get("/api/v1/library")
+def list_documents() -> list[DocumentCard]:
+    return [document.card() for document in library_or_error().values()]
+
+
+@app.get("/api/v1/library/{document_id}/pdf", response_class=FileResponse)
+def open_pdf(document_id: str) -> FileResponse:
+    document = library_or_error().get(document_id)
+    if not document or not document.path.is_file():
+        raise HTTPException(status_code=404, detail="Документ недоступен.")
+    return FileResponse(document.path, media_type="application/pdf")
+
+
+@app.post("/api/v1/library/search")
+def search_documents(request: SearchRequest) -> SearchResult:
+    library = library_or_error()
+    if request.document_id is not None and request.document_id not in library:
+        raise HTTPException(status_code=404, detail="Выбранный документ не найден.")
+    return search(library, request)
+
+
+@app.get("/api/v1/library/{document_id}/relationships")
+def document_relationships(document_id: str) -> list[Relationship]:
+    library = library_or_error()
+    document = library.get(document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Выбранный документ не найден.")
+    return find_relationships(library, document)
+
+
+@app.get("/api/v1/library/cases")
+def list_cases() -> list[CaseInventory]:
+    try:
+        return inventory(library_or_error())
+    except (OSError, ValueError):
+        raise HTTPException(status_code=503, detail="Не удалось загрузить номенклатуру или опись.") from None
+
+
+@app.put("/api/v1/library/{document_id}/case")
+def file_document(document_id: str, assignment: CaseAssignment) -> CaseAssignment:
+    document = library_or_error().get(document_id)
+    if not document:
+        raise HTTPException(status_code=404, detail="Документ не найден.")
+    try:
+        case = case_catalog().get(assignment.case_id)
+        if not case:
+            raise HTTPException(status_code=404, detail="Дело не найдено в номенклатуре.")
+        assign(document, case)
+    except (OSError, ValueError):
+        raise HTTPException(status_code=503, detail="Не удалось сохранить назначение.") from None
+    return assignment

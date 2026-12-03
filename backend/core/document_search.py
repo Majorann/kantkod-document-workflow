@@ -1,0 +1,247 @@
+import json
+import os
+import re
+from datetime import date
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field, ValidationError
+
+from .. import deepseek
+from .library import Document, DocumentCard
+from .ocr import Fragment
+
+
+NUMBER = re.compile(r"(?:№\s*|\bномер\s+|\b(?:приказ|постановление|письмо)\s+)(\d[\w/\-]*)", re.I)
+MONTHS = {
+    name: month for month, name in enumerate(
+        "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split(), 1
+    )
+}
+DATE = re.compile(
+    r"\b(\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4}|\d{1,2}\s+(?:"
+    + "|".join(MONTHS)
+    + r")\s+\d{4})\b",
+    re.I,
+)
+LOOKUP = re.compile(r"\b(где|найди|найти|открой|покажи)\b", re.I)
+SIGNER = re.compile(r"\bкто\b.*\bподпис\w*|\bчья\s+подпись\b", re.I)
+SIGNATURE = re.compile(
+    r"(?m)^(?i:губернатор|министр|директор|руководитель)\b[^\n]*\n?(?:[^\n]+\n){0,1}"
+    r"\s*([А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яё-]+)\s*$"
+)
+WORDS = re.compile(r"[^\W\d_]+", re.UNICODE)
+STOP = set(
+    "это этом этом документ документе документы кто что где когда какой какая какие как его ее оно он она "
+    "или для над при был была есть про него ней где нужно найди найти открой покажи сказано номер от "
+    "приказ постановление письмо письме вопрос сколько".split()
+)
+
+
+class SearchRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=400)
+    document_id: Optional[str] = None
+    allow_model: bool = False
+
+
+class Excerpt(BaseModel):
+    document_id: str
+    title: str
+    page: int
+    fragment_id: str
+    quote: str
+    pdf_url: str
+    source_ids: tuple[str, ...] = Field(exclude=True)
+
+
+class SearchResult(BaseModel):
+    status: Literal["found", "choose_document", "answered", "excerpts", "no_evidence"]
+    message: str
+    answer: Optional[str] = None
+    documents: list[DocumentCard] = Field(default_factory=list)
+    evidence: list[Excerpt] = Field(default_factory=list)
+
+
+class ModelAnswer(BaseModel):
+    fragment_id: str
+    answer: str = Field(min_length=1, max_length=350)
+
+
+def document_date(value: str) -> Optional[date]:
+    try:
+        if "." in value:
+            day, month, year = map(int, value.split("."))
+            return date(year, month, day)
+        parts = value.casefold().split()
+        if len(parts) == 3:
+            day, month_name, year = parts
+            return date(int(year), MONTHS[month_name], int(day))
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def keywords(text: str) -> set[str]:
+    words = WORDS.findall(text.casefold().replace("ё", "е"))
+    return {word[:-2] if len(word) >= 6 else word for word in words if len(word) > 2 and word not in STOP}
+
+
+def make_excerpt(document: Document, page: int, fragments: list[Fragment]) -> Excerpt:
+    first, last = fragments[0], fragments[-1]
+    return Excerpt(
+        document_id=document.entry.id,
+        title=document.entry.title,
+        page=page,
+        fragment_id=f"{document.entry.id}:{first.fragment_id}:{last.line}",
+        quote="\n".join(fragment.text for fragment in fragments),
+        pdf_url=f"/api/v1/library/{document.entry.id}/pdf#page={page}",
+        source_ids=tuple(fragment.fragment_id for fragment in fragments),
+    )
+
+
+def retrieve(documents: list[Document], question: str) -> list[Excerpt]:
+    terms = keywords(question)
+    if not terms:
+        return []
+    ranked = []
+    for document in documents:
+        if not document.ocr:
+            continue
+        for page in document.ocr.pages:
+            best_score = 0
+            best = None
+            for index in range(len(page.fragments)):
+                window = page.fragments[index:index + 3]
+                matched = terms & keywords(" ".join(fragment.text for fragment in window))
+                if len(matched) > best_score:
+                    best, best_score = window, len(matched)
+            if best:
+                ranked.append((best_score, make_excerpt(document, page.number, best)))
+    ranked.sort(key=lambda hit: hit[0], reverse=True)
+    return [excerpt for _, excerpt in ranked[:6]]
+
+
+def find_signatures(documents: list[Document]) -> list[tuple[str, Excerpt]]:
+    signatures = []
+    for document in documents:
+        if not document.ocr:
+            continue
+        for page in document.ocr.pages:
+            for index in range(max(0, len(page.fragments) - 6), len(page.fragments)):
+                window = page.fragments[index:index + 3]
+                match = SIGNATURE.search("\n".join(fragment.text for fragment in window))
+                if match:
+                    signatures.append((match[1], make_excerpt(document, page.number, window)))
+                    break
+    return signatures
+
+
+def answer_with_model(
+    question: str, excerpts: list[Excerpt], library: dict[str, Document]
+) -> tuple[Optional[ModelAnswer], str]:
+    if os.getenv("DEEPSEEK_MODE") != "live" or os.getenv("DEEPSEEK_DATA_TRANSFER_APPROVED") != "true":
+        return None, "Поиск выполнен локально. Проверьте найденные выдержки."
+    permitted = {
+        span.fragment_id: span for span in excerpts
+        if set(span.source_ids) <= library[span.document_id].entry.approved_fragment_ids
+        and len(span.quote) <= 600
+    }
+    if not permitted:
+        return None, "Для DeepSeek нет разрешённых выдержек. Найденный текст доступен ниже."
+    payload = [
+        deepseek.Fragment(
+            fragment_id=span.fragment_id,
+            text=json.dumps(
+                {"document_id": span.document_id, "page": span.page, "text": span.quote}, ensure_ascii=False
+            ),
+        ) for span in permitted.values()
+    ]
+    try:
+        result = deepseek.request_json(
+            payload,
+            approved_fragment_ids=frozenset(permitted),
+            question=question,
+            instructions=(
+                "Answer the supplied question using the fragments only. Return JSON with fragment_id and "
+                "answer, an exact short contiguous quote from that fragment. If evidence is insufficient, "
+                "return {\"no_answer\":true}."
+            ),
+        )
+    except (deepseek.ModelUnavailable, deepseek.IncompleteModelResponse, ValueError, PermissionError):
+        return None, "DeepSeek недоступен. Найденные документы и выдержки доступны ниже."
+    if result.data == {"no_answer": True}:
+        return None, "В найденных выдержках нет подтверждённого ответа."
+    try:
+        answer = ModelAnswer.model_validate(result.data)
+    except ValidationError:
+        return None, "DeepSeek не вернул ответ, который можно привязать к источнику."
+    source = permitted.get(answer.fragment_id)
+    if not source or not answer.answer.strip() or answer.answer not in source.quote:
+        return None, "Ответ DeepSeek не подтверждается выбранным фрагментом."
+    return answer, ""
+
+
+def search(library: dict[str, Document], request: SearchRequest) -> SearchResult:
+    documents = [library[request.document_id]] if request.document_id else list(library.values())
+    question = request.question.strip()
+    number = NUMBER.search(question)
+    dated = DATE.search(question)
+    if number and re.search(r"\b(?:приложени\w*|пункт\w*|страниц\w*)\s*$", question[:number.start()], re.I):
+        number = None
+    if dated and not (number or LOOKUP.search(question) or re.search(r"\bот\s*$", question[:dated.start()], re.I)
+                      or not keywords(DATE.sub("", question))):
+        dated = None
+    if number:
+        documents = [doc for doc in documents if (doc.entry.number or "").casefold() == number[1].casefold()]
+    if dated:
+        documents = [doc for doc in documents if doc.entry.date and doc.entry.date == document_date(dated[1])]
+    cards = [doc.card() for doc in documents]
+    if not documents:
+        return SearchResult(status="no_evidence", message="В выбранной области поиска документы не найдены.")
+    if number and len(documents) > 1:
+        return SearchResult(
+            status="choose_document", message="У нескольких документов этот номер. Выберите нужный.", documents=cards,
+        )
+    asks_content = re.search(r"\b(сказано|указано|упомянут\w*|описан\w*|подпис\w*)\b", question, re.I)
+    without_requisites = DATE.sub("", NUMBER.sub("", question))
+    if (number or dated) and not asks_content and (LOOKUP.search(question) or not keywords(without_requisites)):
+        return SearchResult(status="found", message="Найдены документы по реквизитам.", documents=cards)
+
+    if not any(card.indexed_pages for card in cards):
+        return SearchResult(
+            status="no_evidence", message="Для выбранных документов нет читаемого распознанного текста.", documents=cards,
+        )
+    if SIGNER.search(question) and len(documents) == 1:
+        signatures = find_signatures(documents)
+        if len(signatures) == 1:
+            name, evidence = signatures[0]
+            return SearchResult(
+                status="answered", message="Подпись найдена в распознанном тексте.",
+                answer=name, documents=cards, evidence=[evidence],
+            )
+        if signatures:
+            return SearchResult(
+                status="excerpts",
+                message="В документе найдено несколько подписей. Нужна ручная сверка.",
+                documents=cards, evidence=[evidence for _, evidence in signatures],
+            )
+
+    excerpts = retrieve(documents, question)
+    if not excerpts:
+        return SearchResult(
+            status="no_evidence",
+            message="В доступном тексте нет подтверждающего фрагмента. Страница могла остаться непрочитанной.",
+            documents=cards if request.document_id or number or dated else [],
+        )
+    message = "Найдены выдержки. Подтверждённый короткий ответ не сформирован."
+    if request.allow_model:
+        answer, message = answer_with_model(question, excerpts, library)
+        if answer:
+            evidence = [span for span in excerpts if span.fragment_id == answer.fragment_id]
+            return SearchResult(
+                status="answered", message="Ответ найден в источнике.", answer=answer.answer,
+                documents=[library[span.document_id].card() for span in evidence], evidence=evidence,
+            )
+    ids = dict.fromkeys(span.document_id for span in excerpts)
+    return SearchResult(
+        status="excerpts", message=message, documents=[library[document_id].card() for document_id in ids], evidence=excerpts,
+    )
