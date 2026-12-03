@@ -1,252 +1,204 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { Inventory, useCases } from "./cases.jsx";
+import { DocumentWorkspace } from "./document.jsx";
+import { useRecognition } from "./recognition.js";
+import { Sidebar } from "./sidebar.jsx";
+import {
+  Answer, DocumentDate, documentUrl, libraryUrl, pdfLabel, readJson, RequestError, useResource, useSearch,
+} from "./ui.jsx";
 import "./style.css";
 
-const libraryUrl = "/api/v1/library";
+const maxPdfBytes = 100 * 1024 * 1024;
 
-async function readJson(path, options) {
-  const response = await fetch(path, options);
-  if (!response.ok) throw new Error("Сервис временно недоступен.");
-  return response.json();
+function readPage() {
+  const [section, id, documentId] = window.location.hash.slice(2).split("/");
+  if (section === "documents" && id) return { section, id };
+  if (section === "cases") return { section, id, documentId };
+  return { section: "library" };
 }
 
-function DocumentCard({ document, onChoose }) {
+function Registry({ documents }) {
   return (
-    <article className="card">
-      <h3>{document.title}</h3>
-      {(document.number || document.date) && (
-        <p>{[document.number && `№ ${document.number}`, document.date].filter(Boolean).join(" · ")}</p>
-      )}
-      <p className="muted">
-        {document.indexed_pages.length
-          ? `Страниц с распознанным текстом: ${document.indexed_pages.length}`
-          : "Распознанный текст недоступен"}
-      </p>
-      <div className="actions">
-        <a href={document.pdf_url} target="_blank" rel="noreferrer">Открыть PDF</a>
-        <button type="button" className="link" onClick={() => onChoose(document.id)}>
-          Спросить по этому документу
-        </button>
+    <div className="surface registry">
+      <div className="registry-grid registry-heading" aria-hidden="true">
+        <span>Документ</span><span>Номер</span><span>Дата</span>
       </div>
-    </article>
+      <ul aria-label="Документы">
+        {documents.map((document) => (
+          <li className="registry-grid" key={document.id}>
+            <a className="document-link" href={documentUrl(document.id)}>{pdfLabel(document.title)}</a>
+            <span className="registry-meta">
+              {document.number ? `№ ${document.number}` : <span aria-label="Номер не указан">—</span>}
+            </span>
+            <span className="registry-meta"><DocumentDate date={document.date} /></span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
-function SearchResult({ result, onChoose }) {
-  return (
-    <section aria-label="Результат поиска">
-      <h2>Результат</h2>
-      {result.answer && <p className="answer">{result.answer}</p>}
-      <p role="status">{result.message}</p>
-      {result.evidence.map((excerpt) => (
-        <article className="card" key={excerpt.fragment_id}>
-          <h3>{excerpt.title} · страница {excerpt.page}</h3>
-          <blockquote>{excerpt.quote}</blockquote>
-          <a href={excerpt.pdf_url} target="_blank" rel="noreferrer">Открыть PDF</a>
-        </article>
-      ))}
-      {result.documents.map((document) => (
-        <DocumentCard document={document} key={document.id} onChoose={onChoose} />
-      ))}
-    </section>
-  );
+function matchRequisites(documents, question) {
+  const query = question.toLocaleLowerCase("ru").replace(/\s+/g, " ");
+  const number = /^(?:№\s*)?(\d[\p{L}\d/-]*)$/u.exec(query);
+  if (number && !/^\d{4}-\d{2}-\d{2}$/.test(query)) {
+    return documents.filter((document) => document.number?.toLocaleLowerCase("ru") === number[1]);
+  }
+  return documents.filter((document) => pdfLabel(document.title).toLocaleLowerCase("ru").includes(query));
 }
 
-function Relationships({ details }) {
-  return (
-    <section aria-label="Приложения и связанные документы">
-      <h2>Приложения и связанные документы</h2>
-      {!details && <p role="status">Ищу ссылки в доступном тексте…</p>}
-      {details?.error && <p role="alert">{details.error}</p>}
-      {details?.items?.length === 0 && <p>В доступном тексте связи не найдены.</p>}
-      {details?.items?.map((item, index) => (
-        <article className="card" key={`${item.evidence.fragment_id}-${index}`}>
-          <h3>{item.label}</h3>
-          <p>{item.message}</p>
-          <blockquote><mark>{item.evidence.quote}</mark></blockquote>
-          <div className="actions">
-            <a href={item.evidence.pdf_url} target="_blank" rel="noreferrer">
-              Открыть источник · страница {item.evidence.page}
-            </a>
-            {item.document && (
-              <a href={item.document.pdf_url} target="_blank" rel="noreferrer">Открыть связанный PDF</a>
-            )}
-          </div>
-        </article>
-      ))}
-    </section>
-  );
-}
+function Library({ library, request, hidden }) {
+  const fileInput = useRef(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploaded, setUploaded] = useState(0);
+  const [uploadErrors, setUploadErrors] = useState([]);
+  const documents = library.data ?? [];
+  const result = request?.result;
+  const localMatches = request && !request.pending ? matchRequisites(documents, request.question) : [];
+  const matches = new Map(localMatches.map((document) => [document.id, document]));
 
-function Filing({ documentId, onChoose }) {
-  const [cases, setCases] = useState([]);
-  const [choice, setChoice] = useState("");
-  const [pending, setPending] = useState(false);
-  const [notice, setNotice] = useState("");
-
-  useEffect(() => {
-    const controller = new AbortController();
-    readJson(`${libraryUrl}/cases`, { signal: controller.signal }).then(setCases).catch((error) => {
-      if (!controller.signal.aborted) setNotice(error.message);
-    });
-    return () => controller.abort();
-  }, []);
-
-  const current = cases.find((item) => item.documents.some((document) => document.id === documentId));
-  const confirmedCases = cases.filter((item) => item.documents.length);
-
-  async function confirm(event) {
-    event.preventDefault();
-    if (!choice || pending) return;
-    setPending(true);
-    setNotice("");
-    try {
-      await readJson(`${libraryUrl}/${documentId}/case`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ case_id: choice }),
-      });
-      setCases(await readJson(`${libraryUrl}/cases`));
-      setNotice("Назначение сохранено.");
-    } catch (error) {
-      setNotice(error.message);
-    } finally {
-      setPending(false);
-    }
+  if (result?.status !== "no_evidence") {
+    for (const document of result?.documents ?? []) matches.set(document.id, document);
   }
 
-  if (!cases.length && !notice) return null;
+  const shown = request ? [...matches.values()] : documents;
+  const hasEvidence = !!result?.evidence.length;
+  const isQuestion = !!request && (/\?$|^(кто|что|как|когда|почему|где)\s/i.test(request.question));
+  const showAnswer = result && (hasEvidence || (isQuestion && !shown.length && documents.length > 0));
+  const noMatches = result && !shown.length && documents.length > 0;
+
+  async function addFiles(event) {
+    const files = Array.from(event.target.files);
+    event.target.value = "";
+    if (!files.length) return;
+
+    setUploading(true);
+    setUploaded(0);
+    setUploadErrors([]);
+    let count = 0;
+    const errors = [];
+    for (const file of files) {
+      if (file.size > maxPdfBytes) {
+        errors.push({ filename: file.name, message: "Размер PDF превышает 100 МБ." });
+        continue;
+      }
+      try {
+        await readJson(`${libraryUrl}?${new URLSearchParams({ filename: file.name })}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/pdf" },
+          body: file,
+        });
+        count += 1;
+      } catch (error) {
+        errors.push({ filename: file.name, message: error.message });
+      }
+    }
+    if (count) library.retry();
+    setUploaded(count);
+    setUploadErrors(errors);
+    setUploading(false);
+  }
+
   return (
-    <section aria-label="Дела по номенклатуре">
-      <h2>Дела по номенклатуре</h2>
-      {documentId && cases.length > 0 && (
-        <form className="card" onSubmit={confirm}>
-          <p>{current ? `Подтверждено дело ${current.index} · ${current.title}` : "Документ ожидает назначения."}</p>
-          <div className="actions">
-            <label htmlFor="case-choice">Дело</label>
-            <select id="case-choice" value={choice || current?.id || ""} onChange={(event) => setChoice(event.target.value)} disabled={pending}>
-              <option value="" disabled>Выберите дело</option>
-              {cases.map((item) => <option value={item.id} key={item.id}>{item.index} · {item.title}</option>)}
-            </select>
-            <button type="submit" disabled={!choice || pending}>Подтвердить дело</button>
-          </div>
-        </form>
-      )}
-      {notice && <p role="status">{notice}</p>}
-      {cases.length > 0 && <h3>Черновик описи</h3>}
-      {confirmedCases.length > 0 && (
-        <p><a href={`${libraryUrl}/archive`} download>Скачать электронный архив (ZIP)</a></p>
-      )}
-      {confirmedCases.map((item) => (
-        <article className="card" key={item.id}>
-          <h3>{item.index} · {item.title}</h3>
-          <p>Срок хранения · {item.retention}</p>
-          <ul>
-            {item.documents.map((document) => (
-              <li key={document.id}>
-                <a href={document.pdf_url} target="_blank" rel="noreferrer">{document.title}</a>
-                {document.date && ` · ${document.date}`}
-                {document.number && ` · № ${document.number}`}
-                <button type="button" className="link" onClick={() => onChoose(document.id)}>Спросить по документу</button>
-              </li>
-            ))}
-          </ul>
-        </article>
+    <section hidden={hidden} aria-labelledby="library-title">
+      <header className="section-heading">
+        <h1 id="library-title" tabIndex={-1}>Библиотека</h1>
+        <button className="button primary upload-button" type="button" disabled={uploading}
+          aria-label={uploading ? "Добавление файлов PDF" : "Добавить файлы PDF"}
+          title={uploading ? "Добавление файлов PDF" : "Добавить файлы PDF"} onClick={() => fileInput.current.click()}>
+          {uploading ? (
+            <svg className="upload-spinner" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M20 12a8 8 0 1 1-3-6.25" /><path d="M17 3v3h3" />
+            </svg>
+          ) : (
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 16V4m-4 4 4-4 4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" />
+            </svg>
+          )}
+        </button>
+        <input ref={fileInput} type="file" accept=".pdf,application/pdf" multiple hidden onChange={addFiles} />
+      </header>
+      {uploading && <p className="list-notice" role="status">Добавляю PDF-файлы…</p>}
+      {uploaded > 0 && <p className="list-notice" role="status">Добавлено PDF-файлов: {uploaded}</p>}
+      {uploadErrors.map(({ filename, message }, index) => (
+        <RequestError key={index} message={`${filename} — ${message}`} />
       ))}
+      {library.error && <RequestError message={library.error} retry={library.retry} />}
+      {!library.error && !library.data && <p className="empty surface" role="status">Загружаю библиотеку…</p>}
+      {request?.error && <RequestError message={request.error} />}
+      {request?.pending && <p className="empty surface" role="status">Ищу по библиотеке…</p>}
+      {showAnswer && (
+        <section className="surface library-answer" aria-label="Результат поиска">
+          <Answer result={result} showDocumentTitle />
+        </section>
+      )}
+      {result?.status === "choose_document" && <p className="list-notice" role="status">{result.message}</p>}
+      {noMatches && !showAnswer && <p className="empty surface" role="status">По этому запросу документы не найдены.</p>}
+      {library.data?.length === 0 && !request?.pending && !shown.length && (
+        <p className="empty surface" role="status">В локальной библиотеке пока нет документов.</p>
+      )}
+      {request && shown.length > 0 && <Registry documents={shown} />}
     </section>
   );
 }
 
 function App() {
-  const [documents, setDocuments] = useState([]);
-  const [scope, setScope] = useState("");
-  const [question, setQuestion] = useState("");
+  const [page, setPage] = useState(readPage);
+  const [hasOpenedDocument, setHasOpenedDocument] = useState(false);
   const [allowModel, setAllowModel] = useState(false);
-  const [result, setResult] = useState(null);
-  const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [relationships, setRelationships] = useState(null);
+  const library = useResource(libraryUrl);
+  const recognition = useRecognition(library.retry);
+  const cases = useCases();
+  const { request, reset, search } = useSearch();
+  const inventory = page.section === "cases";
+  const opened = page.section === "documents";
+  const current = library.data?.find(({ id }) => id === page.id);
+  const viewingDocument = opened && !!current;
+
+  function searchLibrary(question) {
+    if (page.section !== "library") window.location.hash = "#/";
+    search(question, allowModel);
+  }
 
   useEffect(() => {
-    const controller = new AbortController();
-    readJson(libraryUrl, { signal: controller.signal }).then(setDocuments).catch((error) => {
-      if (!controller.signal.aborted) setNotice(error.message);
-    });
-    return () => controller.abort();
+    function onNavigate() {
+      setPage(readPage());
+    }
+
+    window.addEventListener("hashchange", onNavigate);
+    return () => window.removeEventListener("hashchange", onNavigate);
   }, []);
 
-  useEffect(() => {
-    if (!scope) return undefined;
-    const controller = new AbortController();
-    readJson(`${libraryUrl}/${scope}/relationships`, { signal: controller.signal }).then((items) => {
-      setRelationships({ documentId: scope, items });
-    }).catch((error) => {
-      if (!controller.signal.aborted) setRelationships({ documentId: scope, error: error.message });
-    });
-    return () => controller.abort();
-  }, [scope]);
-
-  function chooseDocument(documentId) {
-    setScope(documentId);
-    setResult(null);
-    document.getElementById("question")?.focus();
-  }
-
-  async function submit(event) {
-    event.preventDefault();
-    const text = question.trim();
-    if (!text || busy) return;
-    setBusy(true);
-    setNotice("");
-    setResult(null);
-    try {
-      setResult(await readJson(`${libraryUrl}/search`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: text, document_id: scope || null, allow_model: allowModel }),
-      }));
-    } catch (error) {
-      setNotice(error.message);
-    } finally {
-      setBusy(false);
+  useLayoutEffect(() => {
+    if (viewingDocument) setHasOpenedDocument(true);
+    window.scrollTo(0, 0);
+    if (!page.documentId) {
+      document.querySelector("main > section:not([hidden]) h1")?.focus({ preventScroll: true });
     }
-  }
+  }, [page.section, page.id, page.documentId, viewingDocument]);
 
   return (
-    <main>
-      <h1>Внутренний документооборот</h1>
-      <form className="search" onSubmit={submit} aria-busy={busy}>
-        <label htmlFor="question">Спросить по документам</label>
-        <div className="input-row">
-          <input id="question" value={question} onChange={(event) => setQuestion(event.target.value)}
-            placeholder="Кто подписал постановление № 655?" maxLength={400} required />
-          <button type="submit" disabled={busy || !question.trim()}>{busy ? "Ищу…" : "Спросить"}</button>
-        </div>
-        <label htmlFor="scope">Область поиска</label>
-        <select id="scope" value={scope} onChange={(event) => setScope(event.target.value)} disabled={busy}>
-          <option value="">Вся библиотека</option>
-          {documents.map((document) => (
-            <option value={document.id} key={document.id}>{document.title}</option>
-          ))}
-        </select>
-        <label className="permission">
-          <input type="checkbox" checked={allowModel} onChange={(event) => setAllowModel(event.target.checked)} />
-          Разрешить отправку вопроса и разрешённых выдержек в DeepSeek
-        </label>
-      </form>
-      {notice && <p role="alert">{notice}</p>}
-      {result ? <SearchResult result={result} onChoose={chooseDocument} /> : (
-        <section aria-label="Библиотека">
-          <h2>Библиотека</h2>
-          {documents.length === 0 && <p>В локальной библиотеке пока нет документов.</p>}
-          {documents.map((document) => (
-            <DocumentCard document={document} key={document.id} onChoose={chooseDocument} />
-          ))}
-        </section>
-      )}
-      {scope && <Relationships details={relationships?.documentId === scope ? relationships : null} />}
-      <Filing key={scope} documentId={scope} onChoose={chooseDocument} />
-    </main>
+    <div className="app-shell" data-compact={hasOpenedDocument || viewingDocument}>
+      <Sidebar page={page} library={library} cases={cases} searchPending={request?.pending}
+        recognition={recognition}
+        onSearch={searchLibrary} onClearSearch={reset}
+        allowModel={allowModel} onAllowModelChange={setAllowModel} />
+      <main className="page">
+        <Library library={library} request={request} hidden={inventory || opened} />
+        {opened && current && <DocumentWorkspace key={current.id} document={current} cases={cases}
+          allowModel={allowModel} recognition={recognition} />}
+        {opened && !current && (
+          <section>
+            <a className="back-link" href="#/">← В библиотеку</a>
+            {library.error ? <RequestError message={library.error} retry={library.retry} /> : (
+              <p className="empty surface" role="status">{library.data ? "Документ не найден." : "Загружаю документ…"}</p>
+            )}
+          </section>
+        )}
+        {inventory && <Inventory cases={cases} caseId={page.id} documentId={page.documentId} />}
+      </main>
+    </div>
   );
 }
 

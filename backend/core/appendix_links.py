@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from ..deepseek import ModelResponse
 from .ocr import DocumentOcr, Fragment
@@ -11,6 +11,7 @@ class ProposedLink(BaseModel):
 
 class ProposedLinks(BaseModel):
     matches: list[ProposedLink]
+    unmatched_reference_ids: list[str] = Field(default_factory=list)
 
 
 class LocatedFragment(Fragment):
@@ -26,6 +27,7 @@ class LinkResolution(BaseModel):
     mock: bool
     candidates: list[AppendixCandidate]
     review_reasons: list[str]
+    unmatched_reference_ids: set[str] = Field(default_factory=set)
 
 
 def resolve_appendix_links(
@@ -43,7 +45,7 @@ def resolve_appendix_links(
     except ValidationError:
         result.review_reasons.append("Ответ модели не содержит корректного списка связей.")
         return result
-    if not proposal.matches:
+    if not proposal.matches and not proposal.unmatched_reference_ids:
         result.review_reasons.append("Модель не предложила связи для выбранных фрагментов.")
         return result
 
@@ -79,4 +81,9 @@ def resolve_appendix_links(
             )
         else:
             result.candidates.append(AppendixCandidate(reference=reference, appendix=appendix))
+    for reference_id in proposal.unmatched_reference_ids:
+        if reference_id in fragments:
+            result.unmatched_reference_ids.add(reference_id)
+        else:
+            result.review_reasons.append(f"В выбранных фрагментах разбора нет ID: {reference_id}.")
     return result

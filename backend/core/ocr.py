@@ -2,10 +2,13 @@ import argparse
 import base64
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic
 from typing import Optional
 
 from pydantic import BaseModel, TypeAdapter
@@ -41,22 +44,59 @@ class DocumentOcr(BaseModel):
     pages: list[Page]
 
 
+class RecognitionInterrupted(Exception):
+    pass
+
+
+def check_interrupted(cancel: Optional[Event]) -> None:
+    if cancel is not None and cancel.is_set():
+        raise RecognitionInterrupted()
+
+
 def run_tool(
-    command: list[str], label: str, *, env: Optional[dict[str, str]] = None
+    command: list[str], label: str, *, env: Optional[dict[str, str]] = None, cancel: Optional[Event] = None
 ) -> str:
-    try:
-        result = subprocess.run(
-            command, env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=120
-        )
-    except subprocess.TimeoutExpired as error:
-        raise RuntimeError(f"{label}: превышено время ожидания.") from error
-    if result.returncode:
-        details = result.stderr.strip() or f"код выхода {result.returncode}"
+    check_interrupted(cancel)
+    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          encoding="utf-8", errors="replace") as process:
+        deadline = monotonic() + 120
+        try:
+            while True:
+                check_interrupted(cancel)
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise RuntimeError(f"{label}: превышено время ожидания.")
+                try:
+                    stdout, stderr = process.communicate(timeout=min(remaining, 0.2) if cancel is not None else remaining)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+    check_interrupted(cancel)
+    if process.returncode:
+        details = stderr.strip() or f"код выхода {process.returncode}"
         raise RuntimeError(f"{label}: {details}")
-    return result.stdout
+    return stdout
 
 
-def recognize_pdf(pdf: Path, page_numbers: list[int]) -> DocumentOcr:
+def pdf_page_count(path: Path, cancel: Optional[Event] = None) -> int:
+    pdfinfo = shutil.which("pdfinfo")
+    if not pdfinfo:
+        raise RuntimeError("Для сверки числа физических страниц нужен pdfinfo (Poppler).")
+    try:
+        output = run_tool([pdfinfo, str(path)], "pdfinfo", cancel=cancel)
+    except RuntimeError:
+        raise RuntimeError("Не удалось сверить число физических страниц PDF.") from None
+    match = re.search(r"^Pages:\s+([1-9][0-9]*)\s*$", output, re.M)
+    if not match:
+        raise RuntimeError("Не удалось сверить число физических страниц PDF.")
+    return int(match[1])
+
+
+def recognize_pdf(pdf: Path, page_numbers: list[int], cancel: Optional[Event] = None) -> DocumentOcr:
     if pdf.suffix.lower() != ".pdf" or not pdf.is_file():
         raise ValueError(f"Файл PDF не найден: {pdf}")
     if not page_numbers or min(page_numbers) < 1:
@@ -70,6 +110,7 @@ def recognize_pdf(pdf: Path, page_numbers: list[int]) -> DocumentOcr:
     source_hash = hashlib.sha256()
     with pdf.open("rb") as source:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            check_interrupted(cancel)
             source_hash.update(chunk)
     digest = source_hash.hexdigest()
 
@@ -85,6 +126,7 @@ def recognize_pdf(pdf: Path, page_numbers: list[int]) -> DocumentOcr:
                     "-png", "-singlefile", source_path, str(prefix),
                 ],
                 f"Рендер страницы {number}",
+                cancel=cancel,
             )
             if not prefix.with_suffix(".png").is_file():
                 raise ValueError(f"PDF не содержит страницу {number}.")
@@ -95,6 +137,7 @@ def recognize_pdf(pdf: Path, page_numbers: list[int]) -> DocumentOcr:
             [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
             "Windows OCR",
             env={**os.environ, "KANTKOD_OCR_IMAGES": directory},
+            cancel=cancel,
         )
 
     recognized = TypeAdapter(list[RecognizedPage]).validate_json(output)

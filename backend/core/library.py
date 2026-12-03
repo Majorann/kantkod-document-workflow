@@ -1,10 +1,10 @@
 import hashlib
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date as Date
 from functools import lru_cache
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, TypeAdapter
 
@@ -18,6 +18,7 @@ class LibraryEntry(BaseModel):
     date: Optional[Date] = None
     pdf: Path
     ocr: Optional[Path] = None
+    appendix_check: Optional[Path] = None
     attachment_of: Optional[str] = None
     approved_fragment_ids: frozenset[str] = frozenset()
 
@@ -29,6 +30,8 @@ class DocumentCard(BaseModel):
     date: Optional[Date]
     pdf_url: str
     indexed_pages: list[int]
+    ocr_status: Literal["not_indexed", "no_text", "indexed"]
+    ocr_processed_pages: int
 
 
 @dataclass(frozen=True)
@@ -38,13 +41,21 @@ class Document:
     ocr: Optional[DocumentOcr]
 
     def card(self) -> DocumentCard:
+        processed_pages = len(self.ocr.pages) if self.ocr is not None else 0
+        indexed_pages = [page.number for page in self.ocr.pages if page.fragments] if self.ocr else []
+        if self.ocr is None:
+            ocr_status = "not_indexed"
+        else:
+            ocr_status = "indexed" if indexed_pages else "no_text"
         return DocumentCard(
             id=self.entry.id,
             title=self.entry.title,
             number=self.entry.number,
             date=self.entry.date,
             pdf_url=f"/api/v1/library/{self.entry.id}/pdf",
-            indexed_pages=[page.number for page in self.ocr.pages if page.fragments] if self.ocr else [],
+            indexed_pages=indexed_pages,
+            ocr_status=ocr_status,
+            ocr_processed_pages=processed_pages,
         )
 
 
@@ -76,6 +87,58 @@ def load_library(manifest: Path) -> dict[str, Document]:
 @lru_cache(maxsize=1)
 def get_library() -> dict[str, Document]:
     return load_library(library_path())
+
+
+def include_uploads(documents: dict[str, Document]) -> dict[str, Document]:
+    documents = documents.copy()
+    for path in sorted(uploads_path().glob("*.pdf")):
+        upload_id, separator, title = path.stem.partition("_")
+        if not separator or not title or not path.is_file():
+            continue
+        entry = LibraryEntry(id=f"upload-{upload_id}", title=title, pdf=path)
+        documents.setdefault(entry.id, Document(entry=entry, path=path, ocr=None))
+    return documents
+
+
+def uploads_path() -> Path:
+    return library_path().parent.resolve() / "uploads"
+
+
+def generated_ocr_path(document_id: str) -> Path:
+    return library_path().parent / "ocr" / f"{document_id}.json"
+
+
+@lru_cache(maxsize=256)
+def read_generated_ocr(path: Path, pdf: Path, stamp: tuple[int, ...]) -> Optional[DocumentOcr]:
+    try:
+        result = DocumentOcr.model_validate_json(path.read_bytes())
+        digest = hashlib.sha256()
+        with pdf.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return result if result.sha256 == digest.hexdigest() else None
+    except (OSError, ValueError):
+        return None
+
+
+def include_generated_ocr(documents: dict[str, Document]) -> dict[str, Document]:
+    for document_id, document in documents.items():
+        path = generated_ocr_path(document_id)
+        try:
+            result_file = path.stat()
+            pdf_file = document.path.stat()
+        except OSError:
+            continue
+        stamp = (result_file.st_mtime_ns, result_file.st_size, pdf_file.st_mtime_ns, pdf_file.st_size)
+        result = read_generated_ocr(path, document.path, stamp)
+        if result is None:
+            continue
+        if document.ocr is not None:
+            pages = {page.number: page for page in result.pages}
+            pages.update({page.number: page for page in document.ocr.pages})
+            result = document.ocr.model_copy(update={"pages": [pages[number] for number in sorted(pages)]})
+        documents[document_id] = replace(document, ocr=result)
+    return documents
 
 
 def library_path() -> Path:
