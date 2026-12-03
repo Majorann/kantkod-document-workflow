@@ -27,6 +27,8 @@ npm run dev
 - [Функции и ограничения MVP](docs/mvp-status.md)
 - [Описание корпуса](docs/data.md)
 - [Контракт API](docs/contract.md)
+- [Проверка комплектности №655 и сценарии тестирования](docs/demo/completeness.md)
+- [Синтетическое демо комплектности](docs/demo/synthetic-completeness.md)
 - [Общие правила для агентов](AGENTS.md)
 
 ## DeepSeek

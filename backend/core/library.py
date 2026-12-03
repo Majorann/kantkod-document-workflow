@@ -18,6 +18,7 @@ class LibraryEntry(BaseModel):
     date: Optional[Date] = None
     pdf: Path
     ocr: Optional[Path] = None
+    appendix_check: Optional[Path] = None
     attachment_of: Optional[str] = None
     approved_fragment_ids: frozenset[str] = frozenset()
 

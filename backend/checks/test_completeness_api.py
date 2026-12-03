@@ -1,0 +1,245 @@
+import asyncio
+import hashlib
+import json
+import os
+import threading
+import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from backend import main
+from backend.schemas import AnalysisResult
+
+
+ANALYSES_URL = "/api/v1/analyses"
+PDF_URL = "/api/v1/library/complete/pdf"
+# These bytes are served by the source route. Only physical page counting is stubbed.
+PDF_BYTES = b"%PDF-1.4\n% Synthetic API test payload\n%%EOF\n"
+
+
+class CompletenessApiTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        fixtures = ExitStack()
+        self.addCleanup(fixtures.close)
+        root = Path(fixtures.enter_context(TemporaryDirectory()))
+        manifest = self.write_library(root)
+        fixtures.enter_context(patch.dict(os.environ, {"KANTKOD_LIBRARY": str(manifest)}))
+        for name in ("analyses", "analysis_results", "mock_results"):
+            fixtures.enter_context(patch.object(main, name, {}))
+        main.get_library.cache_clear()
+        self.addCleanup(main.get_library.cache_clear)
+        self.page_count = fixtures.enter_context(
+            patch("backend.checks.completeness.pdf_page_count", return_value=3)
+        )
+
+    def write_library(self, root):
+        (root / "synthetic.pdf").write_bytes(PDF_BYTES)
+        sha256 = hashlib.sha256(PDF_BYTES).hexdigest()
+
+        pages = [
+            {"number": 1, "fragments": [
+                {"fragment_id": "ref-1", "line": 1, "text": "согласно приложению № 1"},
+                {"fragment_id": "ref-2", "line": 2, "text": "согласно приложению № 2"},
+            ]},
+            {"number": 2, "fragments": [
+                {"fragment_id": "heading-1", "line": 1, "text": "Приложение № 1 к постановлению № 42"},
+            ]},
+            {"number": 3, "fragments": [
+                {"fragment_id": "last-page", "line": 1, "text": "Конец синтетического документа"},
+            ]},
+        ]
+        packet = {
+            "sha256": sha256,
+            "reviewed_pages": [1, 2, 3],
+            "heading_inventory_complete": True,
+            "references": [
+                {"fragment_ids": ["ref-1"], "parent_id": "act"},
+                {"fragment_ids": ["ref-2"], "parent_id": "act"},
+            ],
+            "headings": [{"fragment_ids": ["heading-1"], "parent_id": "act"}],
+            "proposal": {
+                "matches": [{"reference_id": "ref-1", "appendix_id": "heading-1"}],
+                "unmatched_reference_ids": ["ref-2"],
+            },
+        }
+        documents = []
+        for document_id, indexed_pages in (("complete", pages), ("incomplete", pages[:2]), ("unindexed", [])):
+            card = {"id": document_id, "title": "Синтетическое постановление", "number": "42", "pdf": "synthetic.pdf"}
+            if indexed_pages:
+                card["ocr"] = f"{document_id}.ocr.json"
+                card["appendix_check"] = f"{document_id}.check.json"
+                self.write_json(root / card["ocr"], {
+                    "source": "synthetic.pdf", "sha256": sha256, "pages": indexed_pages,
+                })
+                self.write_json(root / card["appendix_check"], packet)
+            documents.append(card)
+        manifest = root / "library.json"
+        self.write_json(manifest, documents)
+        return manifest
+
+    @staticmethod
+    def write_json(path, value):
+        path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+
+    def request(self, path, *, dataset_id=None):
+        method = "POST" if dataset_id is not None else "GET"
+        body = json.dumps({"dataset_id": dataset_id}).encode("utf-8") if method == "POST" else b""
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "http_version": "1.1",
+            "method": method,
+            "scheme": "http",
+            "path": path,
+            "raw_path": path.encode("ascii"),
+            "query_string": b"",
+            "root_path": "",
+            "headers": [(b"content-type", b"application/json")],
+            "server": ("test", 80),
+            "client": ("test", 12345),
+        }
+        received_body = asyncio.get_running_loop().create_future()
+        chunks = []
+        response = {}
+
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                response.update(status=message["status"], headers=dict(message.get("headers", [])))
+            elif message["type"] == "http.response.body":
+                chunks.append(message.get("body", b""))
+                if not message.get("more_body", False):
+                    response["body"] = b"".join(chunks)
+                    received_body.set_result(response)
+
+        task = asyncio.create_task(main.app(scope, receive, send))
+        return task, received_body
+
+    async def exchange(self, path, *, dataset_id=None):
+        task, response = self.request(path, dataset_id=dataset_id)
+        await asyncio.wait_for(task, timeout=5)
+        return response.result()
+
+    async def completed_result(self, dataset_id):
+        started = await self.exchange(ANALYSES_URL, dataset_id=dataset_id)
+        self.assertEqual(started["status"], 202)
+        run = json.loads(started["body"])
+        self.assertEqual(run["state"], "running")
+        response = await self.exchange(f"{ANALYSES_URL}/{run['analysis_id']}/result")
+        self.assertEqual(response["status"], 200)
+        return json.loads(response["body"])
+
+    async def test_running_then_completed_with_distinct_row_statuses(self):
+        finish_counting = threading.Event()
+
+        def wait_for_release(_path):
+            if not finish_counting.wait(5):
+                raise TimeoutError("The test did not release physical page counting")
+            return 3
+
+        self.page_count.side_effect = wait_for_release
+        worker, response = self.request(ANALYSES_URL, dataset_id="complete")
+        try:
+            started = await asyncio.wait_for(response, timeout=5)
+            self.assertEqual(started["status"], 202)
+            run = json.loads(started["body"])
+            run_url = f"{ANALYSES_URL}/{run['analysis_id']}"
+            self.assertEqual(run["state"], "running")
+            self.assertEqual(run["dataset_id"], "complete")
+            self.assertIs(run["mock"], True)
+            self.assertNotIn("checks", run)
+
+            pending = await self.exchange(f"{run_url}/result")
+            self.assertEqual(pending["status"], 202)
+            self.assertEqual(json.loads(pending["body"]), run)
+            self.assertEqual(json.loads((await self.exchange(run_url))["body"]), run)
+        finally:
+            finish_counting.set()
+            await asyncio.wait_for(worker, timeout=5)
+
+        state = await self.exchange(run_url)
+        self.assertEqual(state["status"], 200)
+        self.assertEqual(json.loads(state["body"]), {**run, "state": "completed"})
+        response = await self.exchange(f"{run_url}/result")
+        self.assertEqual(response["status"], 200)
+        result = json.loads(response["body"])
+        self.assertEqual(result["analysis_id"], run["analysis_id"])
+        self.assertEqual(result["dataset_id"], run["dataset_id"])
+        self.assertIs(result["mock"], True)
+        self.assertNotIn("state", result)
+
+        match, absent = result["checks"]
+        self.assertEqual((match["status"], match["found_page"]), ("pass", 2))
+        self.assertEqual((absent["status"], absent["found_page"]), ("mismatch", None))
+        self.assertEqual(
+            [(item["side"], item["fragment_id"], item["pdf_url"]) for item in match["evidence"]],
+            [("reference", "ref-1", f"{PDF_URL}#page=1"), ("appendix", "heading-1", f"{PDF_URL}#page=2")],
+        )
+        self.assertEqual(absent["evidence"][-1]["side"], "context")
+        self.assertEqual(absent["evidence"][-1]["pdf_url"], PDF_URL)
+        self.page_count.assert_called_once()
+
+        source = await self.exchange(PDF_URL)
+        self.assertEqual(source["status"], 200)
+        self.assertEqual(source["headers"][b"content-type"], b"application/pdf")
+        self.assertEqual(source["body"], PDF_BYTES)
+
+    async def test_missing_ocr_and_partial_ocr_give_review_reasons(self):
+        result = await self.completed_result("unindexed")
+        row, = result["checks"]
+        self.assertEqual(row["status"], "needs_review")
+        self.assertIn("нет сохранённого OCR", row["reason"])
+        self.page_count.assert_not_called()
+
+        result = await self.completed_result("incomplete")
+        self.assertIs(result["mock"], True)
+        self.assertEqual([row["status"] for row in result["checks"]], ["needs_review", "needs_review"])
+        for row in result["checks"]:
+            self.assertIsNone(row["found_page"])
+            self.assertIn("страницах PDF 3", row["reason"])
+        self.page_count.assert_called_once()
+
+    async def test_unknown_dataset_and_unknown_run_return_404(self):
+        response = await self.exchange(ANALYSES_URL, dataset_id="unknown")
+        self.assertEqual(response["status"], 404)
+        for path in (f"{ANALYSES_URL}/unknown", f"{ANALYSES_URL}/unknown/result"):
+            with self.subTest(path=path):
+                self.assertEqual((await self.exchange(path))["status"], 404)
+
+    async def test_legacy_fixture_still_round_trips_as_mock(self):
+        fixture_path = Path(os.environ["KANTKOD_LIBRARY"]).with_name("result.mock.json")
+        self.write_json(fixture_path, {
+            "analysis_id": "fixture",
+            "dataset_id": "legacy",
+            "mock": True,
+            "checks": [{
+                "position": {"id": "legacy-reference", "label": "Синтетический комплект"},
+                "characteristic": "Комплектность",
+                "requirement": "Приложение № 1",
+                "proposed_value": "Приложение № 1",
+                "status": "needs_review",
+                "reason": "Старая синтетическая строка",
+                "evidence": [{
+                    "side": "requirement", "fragment_id": "legacy-ref",
+                    "source": "synthetic.pdf", "locator": "Страница PDF 1", "quote": "Приложение № 1",
+                }],
+            }],
+        })
+        fixture = AnalysisResult.model_validate_json(fixture_path.read_text(encoding="utf-8"))
+        main.mock_results[fixture.dataset_id] = fixture
+
+        result = await self.completed_result("legacy")
+        self.assertIs(result["mock"], True)
+        self.assertNotEqual(result["analysis_id"], "fixture")
+        row, = result["checks"]
+        self.assertEqual((row["expected_appendix"], row["found_page"]), ("Приложение № 1", None))
+        self.assertEqual(row["evidence"][0]["side"], "reference")
+        self.page_count.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

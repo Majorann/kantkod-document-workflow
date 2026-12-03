@@ -25,9 +25,16 @@ DATE = re.compile(
 )
 LOOKUP = re.compile(r"\b(где|найди|найти|открой|покажи)\b", re.I)
 SIGNER = re.compile(r"\bкто\b.*\bподпис\w*|\bчья\s+подпись\b", re.I)
+PERSON_NAME = r"[А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яё-]+"
 SIGNATURE = re.compile(
     r"(?m)^(?i:губернатор|министр|директор|руководитель)\b[^\n]*\n?(?:[^\n]+\n){0,1}"
-    r"\s*([А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яё-]+)\s*$"
+    rf"\s*({PERSON_NAME})\s*$"
+)
+GOVERNOR_SIGNATURE_WITH_PUBLICATION_LINE = re.compile(
+    r"(?m)^(?i:губернатор)[ \t]*\n"
+    r"(?i:калининградской области)[ \t]*\n"
+    r"(?:[а-яё]+[ \t]+)*официального[ \t]+опубликования\.[ \t]*\n"
+    rf"[ \t]*({PERSON_NAME})[ \t]*$"
 )
 WORDS = re.compile(r"[^\W\d_]+", re.UNICODE)
 STOP = set(
@@ -129,6 +136,12 @@ def find_signatures(documents: list[Document]) -> list[tuple[str, Excerpt]]:
             for index in range(max(0, len(page.fragments) - 6), len(page.fragments)):
                 window = page.fragments[index:index + 3]
                 match = SIGNATURE.search("\n".join(fragment.text for fragment in window))
+                if match is None:
+                    # OCR can interleave the neighboring publication clause with the signature block.
+                    window = page.fragments[index:index + 4]
+                    match = GOVERNOR_SIGNATURE_WITH_PUBLICATION_LINE.search(
+                        "\n".join(fragment.text for fragment in window)
+                    )
                 if match:
                     signatures.append((match[1], make_excerpt(document, page.number, window)))
                     break

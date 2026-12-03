@@ -2,13 +2,15 @@ import asyncio
 import sqlite3
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Union
+from typing import Optional, Union
 from uuid import uuid4
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
+from .checks.completeness import run_completeness
 from .core.archive import ArchiveSourceChanged, CHUNK_SIZE, build_archive
 from .core.document_relationships import Relationship, find_relationships
 from .core.document_search import SearchRequest, SearchResult, search
@@ -33,6 +35,7 @@ if fixture_path.is_file():
     mock_result = AnalysisResult.model_validate_json(fixture_path.read_text(encoding="utf-8"))
     mock_results[mock_result.dataset_id] = mock_result.model_copy(update={"mock": True})
 analyses: dict[str, AnalysisState] = {}
+analysis_results: dict[str, AnalysisResult] = {}
 
 
 def find_analysis(analysis_id: str) -> AnalysisState:
@@ -41,9 +44,18 @@ def find_analysis(analysis_id: str) -> AnalysisState:
     return analyses[analysis_id]
 
 
-async def finish_mock(analysis: AnalysisState) -> None:
-    # Give the demo screen enough time to display the in-progress state.
-    await asyncio.sleep(0.5)
+async def finish_analysis(analysis: AnalysisState, source: Union[Document, AnalysisResult]) -> None:
+    if isinstance(source, AnalysisResult):
+        await asyncio.sleep(0.5)
+        result = source.model_copy(update={"analysis_id": analysis.analysis_id})
+    else:
+        result = AnalysisResult(
+            analysis_id=analysis.analysis_id,
+            dataset_id=analysis.dataset_id,
+            mock=analysis.mock,
+            checks=await run_in_threadpool(run_completeness, source),
+        )
+    analysis_results[analysis.analysis_id] = result
     analyses[analysis.analysis_id] = analysis.model_copy(update={"state": "completed"})
 
 
@@ -51,7 +63,11 @@ async def finish_mock(analysis: AnalysisState) -> None:
 async def start_analysis(
     request: AnalysisRequest, background_tasks: BackgroundTasks
 ) -> AnalysisState:
-    if request.dataset_id not in mock_results:
+    source: Optional[Union[Document, AnalysisResult]] = mock_results.get(request.dataset_id)
+    if source is None:
+        library = await run_in_threadpool(library_or_error)
+        source = library.get(request.dataset_id)
+    if source is None:
         raise HTTPException(status_code=404, detail="Комплект не найден.")
 
     analysis = AnalysisState(
@@ -61,7 +77,7 @@ async def start_analysis(
         state="running",
     )
     analyses[analysis.analysis_id] = analysis
-    background_tasks.add_task(finish_mock, analysis)
+    background_tasks.add_task(finish_analysis, analysis, source)
     return analysis
 
 
@@ -79,7 +95,7 @@ async def get_result(analysis_id: str) -> Union[AnalysisResult, Response]:
     analysis = find_analysis(analysis_id)
     if analysis.state == "running":
         return JSONResponse(analysis.model_dump(), status_code=202)
-    return mock_results[analysis.dataset_id].model_copy(update={"analysis_id": analysis_id})
+    return analysis_results[analysis_id]
 
 
 def library_or_error() -> dict[str, Document]:

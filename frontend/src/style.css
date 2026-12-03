@@ -68,3 +68,9 @@ blockquote { white-space: pre-line; margin: 0.75rem 0; padding-left: .75rem; bor
 .document-details dt { font-weight: 600; }
 .document-details dd { margin: 0; overflow-wrap: anywhere; }
 #new-rubric { max-width: 100%; min-width: 0; box-sizing: border-box; }
+.completeness-row summary { color: #135652; cursor: pointer; }
+.check-status { font-weight: 650; }
+.check-status.pass { color: #14603c; }
+.check-status.mismatch { color: #9c2923; }
+.check-status.needs_review { color: #785105; }
+.check-evidence { margin-top: .75rem; overflow-wrap: anywhere; }

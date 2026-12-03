@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { Completeness } from "./completeness.jsx";
 import { groupDocuments, RubricControls } from "./rubrics.jsx";
 import "./style.css";
 
@@ -307,6 +308,7 @@ function App() {
           ))}
         </section>
       )}
+      <Completeness documents={documents} readJson={readJson} />
       {scope && <Relationships details={relationships?.documentId === scope ? relationships : null} />}
       <RubricControls key={`rubrics-${scope}`} documentTitle={selectedDocument?.title}
         currentRubricId={rubricsByDocument.get(scope)?.id} rubrics={rubrics} error={rubricError}
