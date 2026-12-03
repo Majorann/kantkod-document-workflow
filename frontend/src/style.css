@@ -35,12 +35,13 @@ h3 { margin: 0 0 0.35rem; font-size: 1.05rem; }
   margin: 0.75rem 0;
 }
 
-.search { display: grid; gap: .55rem; }
+.search { display: grid; grid-template-columns: minmax(0, 1fr); gap: .55rem; }
 .input-row, .actions { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; }
 .input-row input { flex: 1 1 16rem; min-width: 0; }
 .search > label { font-weight: 600; }
 input, button, select { font: inherit; }
 input:not([type="checkbox"]), select, button {
+  box-sizing: border-box;
   border-radius: .35rem;
   border: 1px solid #829393;
   padding: .5rem .65rem;
@@ -56,3 +57,14 @@ a, .link { color: #135652; }
 .link { border: 0; background: transparent; padding-left: 0; text-decoration: underline; }
 .answer { font-size: 1.3rem; font-weight: 650; }
 blockquote { white-space: pre-line; margin: 0.75rem 0; padding-left: .75rem; border-left: 3px solid #86aaa6; }
+.document-group { margin-top: 1rem; }
+.document-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: .15rem 1rem;
+  margin: .5rem 0;
+  color: #4a5f5e;
+}
+.document-details dt { font-weight: 600; }
+.document-details dd { margin: 0; overflow-wrap: anywhere; }
+#new-rubric { max-width: 100%; min-width: 0; box-sizing: border-box; }

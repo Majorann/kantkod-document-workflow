@@ -1,27 +1,48 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { groupDocuments, RubricControls } from "./rubrics.jsx";
 import "./style.css";
 
 const libraryUrl = "/api/v1/library";
 
 async function readJson(path, options) {
   const response = await fetch(path, options);
-  if (!response.ok) throw new Error("Сервис временно недоступен.");
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw new Error(typeof error?.detail === "string" ? error.detail : "Сервис временно недоступен.");
+  }
   return response.json();
 }
 
-function DocumentCard({ document, onChoose }) {
+function writeJson(path, method, data) {
+  return readJson(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+}
+
+function ocrDescription(document) {
+  if (document.ocr_status === "not_indexed") return "Нет сохранённого разбора";
+  if (document.ocr_status === "no_text") {
+    return `Текст не распознан. Обработано страниц: ${document.ocr_processed_pages}`;
+  }
+  return `Страниц с текстом: ${document.indexed_pages.length} из ${document.ocr_processed_pages} обработанных`;
+}
+
+function DocumentCard({ document, onChoose, rubric, filingCase }) {
   return (
     <article className="card">
       <h3>{document.title}</h3>
       {(document.number || document.date) && (
         <p>{[document.number && `№ ${document.number}`, document.date].filter(Boolean).join(" · ")}</p>
       )}
-      <p className="muted">
-        {document.indexed_pages.length
-          ? `Страниц с распознанным текстом: ${document.indexed_pages.length}`
-          : "Распознанный текст недоступен"}
-      </p>
+      <dl className="document-details">
+        <dt>OCR</dt><dd>{ocrDescription(document)}</dd>
+        <dt>Рубрика</dt><dd>{rubric === undefined ? "Сведения недоступны" : rubric?.title ?? "Без рубрики"}</dd>
+        <dt>Дело</dt>
+        <dd>{filingCase === undefined ? "Сведения недоступны" : filingCase ? `${filingCase.index} · ${filingCase.title}` : "Не назначено"}</dd>
+      </dl>
       <div className="actions">
         <a href={document.pdf_url} target="_blank" rel="noreferrer">Открыть PDF</a>
         <button type="button" className="link" onClick={() => onChoose(document.id)}>
@@ -32,7 +53,7 @@ function DocumentCard({ document, onChoose }) {
   );
 }
 
-function SearchResult({ result, onChoose }) {
+function SearchResult({ result, renderDocument }) {
   return (
     <section aria-label="Результат поиска">
       <h2>Результат</h2>
@@ -45,9 +66,7 @@ function SearchResult({ result, onChoose }) {
           <a href={excerpt.pdf_url} target="_blank" rel="noreferrer">Открыть PDF</a>
         </article>
       ))}
-      {result.documents.map((document) => (
-        <DocumentCard document={document} key={document.id} onChoose={onChoose} />
-      ))}
+      {result.documents.map(renderDocument)}
     </section>
   );
 }
@@ -78,21 +97,12 @@ function Relationships({ details }) {
   );
 }
 
-function Filing({ documentId, onChoose }) {
-  const [cases, setCases] = useState([]);
+function Filing({ documentId, onChoose, caseList, current, onRefresh, error }) {
+  const cases = caseList ?? [];
   const [choice, setChoice] = useState("");
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState("");
 
-  useEffect(() => {
-    const controller = new AbortController();
-    readJson(`${libraryUrl}/cases`, { signal: controller.signal }).then(setCases).catch((error) => {
-      if (!controller.signal.aborted) setNotice(error.message);
-    });
-    return () => controller.abort();
-  }, []);
-
-  const current = cases.find((item) => item.documents.some((document) => document.id === documentId));
   const confirmedCases = cases.filter((item) => item.documents.length);
 
   async function confirm(event) {
@@ -101,12 +111,9 @@ function Filing({ documentId, onChoose }) {
     setPending(true);
     setNotice("");
     try {
-      await readJson(`${libraryUrl}/${documentId}/case`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ case_id: choice }),
-      });
-      setCases(await readJson(`${libraryUrl}/cases`));
+      await writeJson(`${libraryUrl}/${documentId}/case`, "PUT", { case_id: choice });
+      await onRefresh();
+      setChoice("");
       setNotice("Назначение сохранено.");
     } catch (error) {
       setNotice(error.message);
@@ -115,10 +122,11 @@ function Filing({ documentId, onChoose }) {
     }
   }
 
-  if (!cases.length && !notice) return null;
+  if (!cases.length && !notice && !error) return null;
   return (
     <section aria-label="Дела по номенклатуре">
       <h2>Дела по номенклатуре</h2>
+      {error && <p role="alert">{error}</p>}
       {documentId && cases.length > 0 && (
         <form className="card" onSubmit={confirm}>
           <p>{current ? `Подтверждено дело ${current.index} · ${current.title}` : "Документ ожидает назначения."}</p>
@@ -128,7 +136,7 @@ function Filing({ documentId, onChoose }) {
               <option value="" disabled>Выберите дело</option>
               {cases.map((item) => <option value={item.id} key={item.id}>{item.index} · {item.title}</option>)}
             </select>
-            <button type="submit" disabled={!choice || pending}>Подтвердить дело</button>
+            <button type="submit" disabled={!choice || choice === current?.id || pending}>Подтвердить дело</button>
           </div>
         </form>
       )}
@@ -159,6 +167,11 @@ function Filing({ documentId, onChoose }) {
 
 function App() {
   const [documents, setDocuments] = useState([]);
+  const [cases, setCases] = useState(null);
+  const [caseError, setCaseError] = useState("");
+  const [rubrics, setRubrics] = useState(null);
+  const [rubricError, setRubricError] = useState("");
+  const [rubricFilter, setRubricFilter] = useState(null);
   const [scope, setScope] = useState("");
   const [question, setQuestion] = useState("");
   const [allowModel, setAllowModel] = useState(false);
@@ -169,9 +182,14 @@ function App() {
 
   useEffect(() => {
     const controller = new AbortController();
-    readJson(libraryUrl, { signal: controller.signal }).then(setDocuments).catch((error) => {
-      if (!controller.signal.aborted) setNotice(error.message);
-    });
+    function load(path, onSuccess, onError) {
+      readJson(path, { signal: controller.signal }).then(onSuccess).catch((error) => {
+        if (!controller.signal.aborted) onError(error.message);
+      });
+    }
+    load(libraryUrl, setDocuments, setNotice);
+    load(`${libraryUrl}/cases`, setCases, setCaseError);
+    load(`${libraryUrl}/rubrics`, setRubrics, setRubricError);
     return () => controller.abort();
   }, []);
 
@@ -190,6 +208,36 @@ function App() {
     setScope(documentId);
     setResult(null);
     document.getElementById("question")?.focus();
+  }
+
+  const casesByDocument = new Map(
+    (cases ?? []).flatMap((item) => item.documents.map((document) => [document.id, item])),
+  );
+  const rubricsByDocument = new Map(
+    (rubrics ?? []).flatMap((item) => item.document_ids.map((id) => [id, item])),
+  );
+  const documentGroups = groupDocuments(documents, rubrics ?? [], rubricsByDocument);
+  const visibleGroups = documentGroups.filter((group) => rubricFilter === null || rubricFilter === group.id);
+  const selectedDocument = documents.find((document) => document.id === scope);
+
+  function renderDocument(document) {
+    return <DocumentCard key={document.id} document={document} onChoose={chooseDocument}
+      rubric={rubrics ? rubricsByDocument.get(document.id) ?? null : undefined}
+      filingCase={cases ? casesByDocument.get(document.id) ?? null : undefined} />;
+  }
+
+  async function addRubric(title) {
+    const rubric = await writeJson(`${libraryUrl}/rubrics`, "POST", { title });
+    setRubrics((items) => [...items, rubric].sort((a, b) => a.title.localeCompare(b.title, "ru")));
+  }
+
+  async function assignRubric(rubricId) {
+    const { rubric_id } = await writeJson(`${libraryUrl}/${scope}/rubric`, "PUT", { rubric_id: rubricId });
+    setRubrics((items) => items.map((item) => {
+      const documentIds = item.document_ids.filter((id) => id !== scope);
+      if (item.id === rubric_id) documentIds.push(scope);
+      return { ...item, document_ids: documentIds };
+    }));
   }
 
   async function submit(event) {
@@ -235,17 +283,40 @@ function App() {
         </label>
       </form>
       {notice && <p role="alert">{notice}</p>}
-      {result ? <SearchResult result={result} onChoose={chooseDocument} /> : (
+      {result ? <SearchResult result={result} renderDocument={renderDocument} /> : (
         <section aria-label="Библиотека">
           <h2>Библиотека</h2>
           {documents.length === 0 && <p>В локальной библиотеке пока нет документов.</p>}
-          {documents.map((document) => (
-            <DocumentCard document={document} key={document.id} onChoose={chooseDocument} />
+          {rubrics?.length > 0 && documents.length > 0 && (
+            <div className="actions">
+              <label htmlFor="rubric-filter">Фильтр по рубрике</label>
+              <select id="rubric-filter" value={rubricFilter ?? "*"}
+                onChange={(event) => setRubricFilter(event.target.value === "*" ? null : event.target.value)}>
+                <option value="*">Все рубрики</option>
+                {rubrics.map((rubric) => <option key={rubric.id} value={rubric.id}>{rubric.title}</option>)}
+                <option value="">Без рубрики</option>
+              </select>
+            </div>
+          )}
+          {documents.length > 0 && visibleGroups.length === 0 && <p>В этой рубрике пока нет документов.</p>}
+          {visibleGroups.map((group) => (
+            <div key={group.id} className="document-group">
+              {rubrics?.length > 0 && <h3>{group.title}</h3>}
+              {group.documents.map(renderDocument)}
+            </div>
           ))}
         </section>
       )}
       {scope && <Relationships details={relationships?.documentId === scope ? relationships : null} />}
-      <Filing key={scope} documentId={scope} onChoose={chooseDocument} />
+      <RubricControls key={`rubrics-${scope}`} documentTitle={selectedDocument?.title}
+        currentRubricId={rubricsByDocument.get(scope)?.id} rubrics={rubrics} error={rubricError}
+        onCreate={addRubric} onAssign={assignRubric} />
+      <Filing key={`filing-${scope}`} documentId={scope} onChoose={chooseDocument} caseList={cases}
+        current={casesByDocument.get(scope)} error={caseError}
+        onRefresh={async () => {
+          setCases(await readJson(`${libraryUrl}/cases`));
+          setCaseError("");
+        }} />
     </main>
   );
 }

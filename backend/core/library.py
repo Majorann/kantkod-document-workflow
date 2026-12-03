@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import date as Date
 from functools import lru_cache
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, TypeAdapter
 
@@ -29,6 +29,8 @@ class DocumentCard(BaseModel):
     date: Optional[Date]
     pdf_url: str
     indexed_pages: list[int]
+    ocr_status: Literal["not_indexed", "no_text", "indexed"]
+    ocr_processed_pages: int
 
 
 @dataclass(frozen=True)
@@ -38,13 +40,21 @@ class Document:
     ocr: Optional[DocumentOcr]
 
     def card(self) -> DocumentCard:
+        processed_pages = len(self.ocr.pages) if self.ocr is not None else 0
+        indexed_pages = [page.number for page in self.ocr.pages if page.fragments] if self.ocr else []
+        if self.ocr is None:
+            ocr_status = "not_indexed"
+        else:
+            ocr_status = "indexed" if indexed_pages else "no_text"
         return DocumentCard(
             id=self.entry.id,
             title=self.entry.title,
             number=self.entry.number,
             date=self.entry.date,
             pdf_url=f"/api/v1/library/{self.entry.id}/pdf",
-            indexed_pages=[page.number for page in self.ocr.pages if page.fragments] if self.ocr else [],
+            indexed_pages=indexed_pages,
+            ocr_status=ocr_status,
+            ocr_processed_pages=processed_pages,
         )
 
 

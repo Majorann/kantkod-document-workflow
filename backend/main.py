@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Union
@@ -13,6 +14,15 @@ from .core.document_relationships import Relationship, find_relationships
 from .core.document_search import SearchRequest, SearchResult, search
 from .core.filing import CaseAssignment, CaseInventory, assign, case_catalog, inventory
 from .core.library import Document, DocumentCard, get_library
+from .core.rubrics import (
+    DuplicateRubric,
+    RubricAssignment,
+    RubricGroup,
+    RubricTitle,
+    create_rubric,
+    list_groups,
+    set_rubric,
+)
 from .schemas import AnalysisRequest, AnalysisResult, AnalysisState
 
 
@@ -82,6 +92,38 @@ def library_or_error() -> dict[str, Document]:
 @app.get("/api/v1/library")
 def list_documents() -> list[DocumentCard]:
     return [document.card() for document in library_or_error().values()]
+
+
+@app.get("/api/v1/library/rubrics")
+def list_rubrics() -> list[RubricGroup]:
+    library = library_or_error()
+    try:
+        return list_groups(set(library))
+    except (OSError, ValueError, sqlite3.Error):
+        raise HTTPException(status_code=503, detail="Не удалось загрузить рубрики.") from None
+
+
+@app.post("/api/v1/library/rubrics", status_code=201)
+def add_rubric(request: RubricTitle) -> RubricGroup:
+    try:
+        return create_rubric(request)
+    except DuplicateRubric:
+        raise HTTPException(status_code=409, detail="Рубрика с таким названием уже существует.") from None
+    except (OSError, ValueError, sqlite3.Error):
+        raise HTTPException(status_code=503, detail="Не удалось сохранить рубрику.") from None
+
+
+@app.put("/api/v1/library/{document_id}/rubric")
+def assign_rubric(document_id: str, assignment: RubricAssignment) -> RubricAssignment:
+    if document_id not in library_or_error():
+        raise HTTPException(status_code=404, detail="Документ не найден.")
+    try:
+        set_rubric(document_id, assignment.rubric_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Рубрика не найдена.") from None
+    except (OSError, ValueError, sqlite3.Error):
+        raise HTTPException(status_code=503, detail="Не удалось сохранить рубрику документа.") from None
+    return assignment
 
 
 @app.get("/api/v1/library/{document_id}/pdf", response_class=FileResponse)

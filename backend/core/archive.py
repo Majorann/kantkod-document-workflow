@@ -51,7 +51,10 @@ def build_archive(
                 archive_path = f"{folder}/document-{card.id}.pdf"
                 checksum = write_pdf(archive, document, archive_path)
                 record["documents"].append({
-                    **card.model_dump(mode="json", exclude={"pdf_url", "indexed_pages"}),
+                    "id": card.id,
+                    "title": card.title,
+                    "number": card.number,
+                    "date": card.date.isoformat() if card.date else None,
                     "path": archive_path,
                     "source_name": document.path.name,
                     "sha256": checksum,
