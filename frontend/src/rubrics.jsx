@@ -28,7 +28,7 @@ export function RubricControls({ documentTitle, currentRubricId, rubrics, error,
       {error && <p role="alert">{error}</p>}
       {!rubrics && !error && <p role="status">Загружаю рубрики…</p>}
       {rubrics && (
-        <div className="card">
+        <div className="surface card">
           {documentTitle && (
             <form onSubmit={(event) => save(event, async () => {
               await onAssign(selectedRubricId || null);
@@ -42,7 +42,7 @@ export function RubricControls({ documentTitle, currentRubricId, rubrics, error,
                   <option value="">Без рубрики</option>
                   {rubrics.map((rubric) => <option key={rubric.id} value={rubric.id}>{rubric.title}</option>)}
                 </select>
-                <button type="submit" disabled={pending || selectedRubricId === (currentRubricId ?? "")}>
+                <button className="button primary" type="submit" disabled={pending || selectedRubricId === (currentRubricId ?? "")}>
                   Сохранить рубрику
                 </button>
               </div>
@@ -55,7 +55,7 @@ export function RubricControls({ documentTitle, currentRubricId, rubrics, error,
             <label htmlFor="new-rubric">Новая рубрика</label>
             <input id="new-rubric" value={title} onChange={(event) => setTitle(event.target.value)}
               maxLength={120} required disabled={pending} />
-            <button type="submit" disabled={pending || !title.trim()}>Добавить рубрику</button>
+            <button className="button primary" type="submit" disabled={pending || !title.trim()}>Добавить рубрику</button>
           </form>
           {notice && <p role={notice.error ? "alert" : "status"}>{notice.message}</p>}
         </div>

@@ -1,6 +1,6 @@
 import hashlib
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date as Date
 from functools import lru_cache
 from pathlib import Path
@@ -87,6 +87,62 @@ def load_library(manifest: Path) -> dict[str, Document]:
 @lru_cache(maxsize=1)
 def get_library() -> dict[str, Document]:
     return load_library(library_path())
+
+
+def include_uploads(documents: dict[str, Document]) -> dict[str, Document]:
+    documents = documents.copy()
+    for path in sorted(uploads_path().glob("*.pdf")):
+        upload_id, separator, title = path.stem.partition("_")
+        if not separator or not title or not path.is_file():
+            continue
+        entry = LibraryEntry(id=f"upload-{upload_id}", title=title, pdf=path)
+        documents.setdefault(entry.id, Document(entry=entry, path=path, ocr=None))
+    return documents
+
+
+def uploads_path() -> Path:
+    return library_path().parent.resolve() / "uploads"
+
+
+def generated_ocr_path(document_id: str) -> Path:
+    return library_path().parent / "ocr" / f"{document_id}.json"
+
+
+@lru_cache(maxsize=256)
+def read_generated_ocr(path: Path, pdf: Path, stamp: tuple[int, ...]) -> Optional[DocumentOcr]:
+    try:
+        result = DocumentOcr.model_validate_json(path.read_bytes())
+        digest = hashlib.sha256()
+        with pdf.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return result if result.sha256 == digest.hexdigest() else None
+    except (OSError, ValueError):
+        return None
+
+
+def include_generated_ocr(documents: dict[str, Document]) -> dict[str, Document]:
+    for document_id, document in documents.items():
+        path = generated_ocr_path(document_id)
+        try:
+            result_file = path.stat()
+            pdf_file = document.path.stat()
+        except OSError:
+            continue
+        stamp = (result_file.st_mtime_ns, result_file.st_size, pdf_file.st_mtime_ns, pdf_file.st_size)
+        result = read_generated_ocr(path, document.path, stamp)
+        if result is None:
+            continue
+        if document.ocr is not None:
+            pages = {page.number: page for page in result.pages}
+            pages.update({page.number: page for page in document.ocr.pages})
+            result = document.ocr.model_copy(update={"pages": [pages[number] for number in sorted(pages)]})
+        documents[document_id] = replace(document, ocr=result)
+    return documents
+
+
+def read_library() -> dict[str, Document]:
+    return include_generated_ocr(include_uploads(get_library()))
 
 
 def library_path() -> Path:

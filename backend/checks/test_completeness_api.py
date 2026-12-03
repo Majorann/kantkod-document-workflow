@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from backend import main
+from backend.core.library import get_library
 from backend.schemas import AnalysisResult
 
 
@@ -28,8 +29,8 @@ class CompletenessApiTest(unittest.IsolatedAsyncioTestCase):
         fixtures.enter_context(patch.dict(os.environ, {"KANTKOD_LIBRARY": str(manifest)}))
         for name in ("analyses", "analysis_results", "mock_results"):
             fixtures.enter_context(patch.object(main, name, {}))
-        main.get_library.cache_clear()
-        self.addCleanup(main.get_library.cache_clear)
+        get_library.cache_clear()
+        self.addCleanup(get_library.cache_clear)
         self.page_count = fixtures.enter_context(
             patch("backend.checks.completeness.pdf_page_count", return_value=3)
         )

@@ -1,9 +1,7 @@
 import hashlib
 import re
-import shutil
 from bisect import bisect_left
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -11,7 +9,7 @@ from pydantic import BaseModel, Field
 from ..core.appendix_links import resolve_appendix_links
 from ..core.document_relationships import normalize_title
 from ..core.library import Document, library_path
-from ..core.ocr import run_tool
+from ..core.ocr import pdf_page_count
 from ..deepseek import ModelResponse
 from ..schemas import Check, Evidence, Position
 
@@ -83,20 +81,6 @@ def locate_marks(document: Document, packet: ReviewPacket) -> dict[str, LocatedM
         quote = mark.verified_text or "\n".join(line for _, _, line in span)
         located[key] = LocatedMark(mark, page, start, quote)
     return located
-
-
-def pdf_page_count(path: Path) -> int:
-    pdfinfo = shutil.which("pdfinfo")
-    if not pdfinfo:
-        raise RuntimeError("Для сверки числа физических страниц нужен pdfinfo (Poppler).")
-    try:
-        output = run_tool([pdfinfo, str(path)], "pdfinfo")
-    except RuntimeError:
-        raise RuntimeError("Не удалось сверить число физических страниц PDF.") from None
-    match = re.search(r"^Pages:\s+([1-9][0-9]*)\s*$", output, re.M)
-    if not match:
-        raise RuntimeError("Не удалось сверить число физических страниц PDF.")
-    return int(match[1])
 
 
 def coverage_gap(document: Document, packet: ReviewPacket, page_count: int) -> Optional[str]:

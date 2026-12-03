@@ -12,7 +12,7 @@ const localPdfUrl = /^\/api\/v1\/library\/[a-zA-Z0-9_-]+\/pdf(?:#page=[1-9]\d*)?
 
 function CheckRow({ check }) {
   return (
-    <article className="card completeness-row">
+    <article className="surface card completeness-row">
       <h3>{check.expected_appendix}</h3>
       <p className="muted">{check.position.label}</p>
       <dl className="document-details">
@@ -93,7 +93,7 @@ export function Completeness({ documents, readJson }) {
   return (
     <section id="completeness" aria-label="Проверка комплектности">
       <h2>Проверка комплектности</h2>
-      <form className="card" onSubmit={submit}>
+      <form className="surface card" onSubmit={submit}>
         <div className="actions">
           <label htmlFor="completeness-document">Документ для проверки</label>
           <select id="completeness-document" value={documentId} disabled={running}
@@ -105,7 +105,7 @@ export function Completeness({ documents, readJson }) {
             <option value="">Выберите документ</option>
             {documents.map((document) => <option key={document.id} value={document.id}>{document.title}</option>)}
           </select>
-          <button type="submit" disabled={!documentId || running}>Проверить приложения</button>
+          <button className="button primary" type="submit" disabled={!documentId || running}>Проверить приложения</button>
         </div>
       </form>
       {running && <p role="status">В работе</p>}

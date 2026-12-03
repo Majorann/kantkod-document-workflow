@@ -287,13 +287,13 @@ def search(library: dict[str, Document], request: SearchRequest) -> SearchResult
 if __name__ == "__main__":
     from argparse import ArgumentParser
 
-    from .library import get_library
+    from .library import read_library
 
     parser = ArgumentParser(description="Подготовка семантического индекса локальной библиотеки.")
     parser.add_argument("--index", action="store_true", required=True, help="Сохранить векторы OCR в local/semantic-index.")
     parser.parse_args()
     try:
-        count = build_index(texts for _, _, texts in search_windows(list(get_library().values())))
+        count = build_index(texts for _, _, texts in search_windows(list(read_library().values())))
     except Exception as error:
         parser.exit(1, f"Не удалось построить индекс: {type(error).__name__}. Проверьте модель, зависимости и библиотеку.\n")
     print(f"Готов семантический индекс для документов с OCR: {count}.")

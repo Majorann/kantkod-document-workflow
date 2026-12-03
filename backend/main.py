@@ -1,11 +1,13 @@
 import asyncio
+import re
 import sqlite3
+from contextlib import asynccontextmanager
 from pathlib import Path
-from tempfile import TemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryFile
 from typing import Optional, Union
 from uuid import uuid4
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
@@ -15,7 +17,8 @@ from .core.archive import ArchiveSourceChanged, CHUNK_SIZE, build_archive
 from .core.document_relationships import Relationship, find_relationships
 from .core.document_search import SearchRequest, SearchResult, search
 from .core.filing import CaseAssignment, CaseInventory, assign, case_catalog, inventory
-from .core.library import Document, DocumentCard, get_library
+from .core.library import Document, DocumentCard, LibraryEntry, read_library, uploads_path
+from .core.recognition_queue import RecognitionQueue, RecognitionSettings, RecognitionStatus
 from .core.rubrics import (
     DuplicateRubric,
     RubricAssignment,
@@ -28,7 +31,16 @@ from .core.rubrics import (
 from .schemas import AnalysisRequest, AnalysisResult, AnalysisState
 
 
-app = FastAPI(title="КАНТКОД · Внутренний документооборот")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    recognition.start()
+    try:
+        yield
+    finally:
+        await recognition.close()
+
+
+app = FastAPI(title="КАНТКОД · Внутренний документооборот", lifespan=lifespan)
 fixture_path = Path(__file__).resolve().parents[1] / "local" / "result.mock.json"
 mock_results: dict[str, AnalysisResult] = {}
 if fixture_path.is_file():
@@ -36,6 +48,7 @@ if fixture_path.is_file():
     mock_results[mock_result.dataset_id] = mock_result.model_copy(update={"mock": True})
 analyses: dict[str, AnalysisState] = {}
 analysis_results: dict[str, AnalysisResult] = {}
+MAX_PDF_BYTES = 100 * 1024 * 1024
 
 
 def find_analysis(analysis_id: str) -> AnalysisState:
@@ -98,9 +111,12 @@ async def get_result(analysis_id: str) -> Union[AnalysisResult, Response]:
     return analysis_results[analysis_id]
 
 
+recognition = RecognitionQueue(read_library)
+
+
 def library_or_error() -> dict[str, Document]:
     try:
-        return get_library()
+        return read_library()
     except (OSError, ValueError):
         raise HTTPException(status_code=503, detail="Не удалось загрузить локальную библиотеку.") from None
 
@@ -108,6 +124,70 @@ def library_or_error() -> dict[str, Document]:
 @app.get("/api/v1/library")
 def list_documents() -> list[DocumentCard]:
     return [document.card() for document in library_or_error().values()]
+
+
+@app.get("/api/v1/library/ocr")
+async def recognition_status() -> RecognitionStatus:
+    return recognition.status()
+
+
+@app.put("/api/v1/library/ocr")
+async def configure_recognition(settings: RecognitionSettings) -> RecognitionStatus:
+    try:
+        recognition.configure(settings.automatic)
+    except OSError:
+        raise HTTPException(status_code=503, detail="Не удалось сохранить настройки OCR.") from None
+    return recognition.status()
+
+
+@app.post("/api/v1/library/{document_id}/ocr", status_code=202)
+async def start_recognition(document_id: str) -> RecognitionStatus:
+    library = await run_in_threadpool(library_or_error)
+    document = library.get(document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Документ не найден.")
+    recognition.submit(document)
+    return recognition.status()
+
+
+@app.post("/api/v1/library", status_code=201)
+async def upload_document(request: Request, filename: str) -> DocumentCard:
+    if not filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=415, detail="Выберите PDF-файл.")
+    content_length = request.headers.get("content-length", "")
+    if content_length.isascii() and content_length.isdecimal() and int(content_length) > MAX_PDF_BYTES:
+        raise HTTPException(status_code=413, detail="Размер PDF превышает 100 МБ.")
+    title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", filename[:-4])[:100].strip(" .")
+    title = title or "Документ"
+    upload_id = uuid4().hex
+    directory = uploads_path()
+    path = directory / f"{upload_id}_{title}.pdf"
+    size = 0
+    header = bytearray()
+    temporary_path = None
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=directory, suffix=".part", delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_PDF_BYTES:
+                    raise HTTPException(status_code=413, detail="Размер PDF превышает 100 МБ.")
+                header.extend(chunk[:max(0, 5 - len(header))])
+                if len(header) == 5 and header != b"%PDF-":
+                    raise HTTPException(status_code=415, detail="Файл не распознан как PDF.")
+                temporary.write(chunk)
+        if len(header) < 5:
+            raise HTTPException(status_code=415, detail="Файл не распознан как PDF.")
+        temporary_path.replace(path)
+    except OSError:
+        raise HTTPException(status_code=503, detail="Не удалось сохранить PDF.") from None
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+    entry = LibraryEntry(id=f"upload-{upload_id}", title=title, pdf=path)
+    recognition.wake()
+    return Document(entry=entry, path=path, ocr=None).card()
 
 
 @app.get("/api/v1/library/rubrics")
