@@ -1,0 +1,23 @@
+{
+  "dataset_id": "synthetic-pumps",
+  "synthetic": true,
+  "requirements": [
+    {
+      "fragment_id": "req-1",
+      "position_id": "req-pump",
+      "text": "Насос центробежный. Диаметр фланца ≥ 50 мм."
+    }
+  ],
+  "offers": [
+    {
+      "fragment_id": "offer-1",
+      "position_id": "offer-pump-a",
+      "text": "Насос A. Диаметр фланца 50 мм."
+    },
+    {
+      "fragment_id": "offer-2",
+      "position_id": "offer-pump-b",
+      "text": "Насос B. Диаметр фланца 40 мм."
+    }
+  ]
+}
