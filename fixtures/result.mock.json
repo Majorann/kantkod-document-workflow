@@ -1,41 +1,6 @@
 {
   "analysis_id": "mock-example",
-  "dataset_id": "synthetic-pumps",
+  "dataset_id": "example",
   "mock": true,
-  "checks": [
-    {
-      "position": {
-        "id": "req-pump",
-        "label": "Насос центробежный"
-      },
-      "characteristic": "Диаметр фланца",
-      "requirement": "≥ 50 мм",
-      "proposed_value": null,
-      "status": "needs_review",
-      "reason": "В предложении два кандидата. В требовании нет артикула или другого признака, по которому можно однозначно выбрать насос.",
-      "evidence": [
-        {
-          "side": "requirement",
-          "fragment_id": "req-1",
-          "source": "synthetic-input.json",
-          "locator": "/requirements/0",
-          "quote": "Насос центробежный. Диаметр фланца ≥ 50 мм."
-        },
-        {
-          "side": "offer",
-          "fragment_id": "offer-1",
-          "source": "synthetic-input.json",
-          "locator": "/offers/0",
-          "quote": "Насос A. Диаметр фланца 50 мм."
-        },
-        {
-          "side": "offer",
-          "fragment_id": "offer-2",
-          "source": "synthetic-input.json",
-          "locator": "/offers/1",
-          "quote": "Насос B. Диаметр фланца 40 мм."
-        }
-      ]
-    }
-  ]
+  "checks": []
 }

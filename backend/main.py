@@ -9,9 +9,12 @@ from fastapi.responses import JSONResponse
 from .schemas import AnalysisRequest, AnalysisResult, AnalysisState
 
 
-app = FastAPI(title="КАНТКОД · Проверка закупочных заявок")
-fixture_path = Path(__file__).resolve().parents[1] / "fixtures" / "result.mock.json"
-mock_result = AnalysisResult.model_validate_json(fixture_path.read_text(encoding="utf-8"))
+app = FastAPI(title="КАНТКОД · Внутренний документооборот")
+fixture_path = Path(__file__).resolve().parents[1] / "local" / "result.mock.json"
+mock_results: dict[str, AnalysisResult] = {}
+if fixture_path.is_file():
+    mock_result = AnalysisResult.model_validate_json(fixture_path.read_text(encoding="utf-8"))
+    mock_results[mock_result.dataset_id] = mock_result.model_copy(update={"mock": True})
 analyses: dict[str, AnalysisState] = {}
 
 
@@ -31,7 +34,7 @@ async def finish_mock(analysis: AnalysisState) -> None:
 async def start_analysis(
     request: AnalysisRequest, background_tasks: BackgroundTasks
 ) -> AnalysisState:
-    if request.dataset_id != mock_result.dataset_id:
+    if request.dataset_id not in mock_results:
         raise HTTPException(status_code=404, detail="Комплект не найден.")
 
     analysis = AnalysisState(
@@ -59,4 +62,4 @@ async def get_result(analysis_id: str) -> Union[AnalysisResult, Response]:
     analysis = find_analysis(analysis_id)
     if analysis.state == "running":
         return JSONResponse(analysis.model_dump(), status_code=202)
-    return mock_result.model_copy(update={"analysis_id": analysis_id})
+    return mock_results[analysis.dataset_id].model_copy(update={"analysis_id": analysis_id})
