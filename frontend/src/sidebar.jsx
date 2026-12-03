@@ -238,13 +238,20 @@ export function Sidebar({ page, threadId, library, cases, chats, allowModel, onA
         <h2 id="sidebar-settings-title">Настройки</h2>
         <label className="permission">
           <input type="checkbox" checked={allowModel} onChange={(event) => onAllowModelChange(event.target.checked)} />
-          <span>Разрешить отправку вопроса и разрешённых выдержек в DeepSeek</span>
+          <span>Разрешить DeepSeek для вопросов и проверки комплектности по разрешённым выдержкам</span>
         </label>
         <label className="permission">
           <input type="checkbox" checked={recognition.status?.automatic ?? false}
             disabled={!recognition.status || savingRecognition} onChange={configureRecognition} />
           <span>Автоматически распознавать PDF в фоне</span>
         </label>
+        {library.data && (
+          <p className="meta-label">
+            С текстом: {library.data.filter((item) => item.ocr_status === "indexed").length} из {library.data.length}
+            {" · Без текста после OCR: "}{library.data.filter((item) => item.ocr_status === "no_text").length}
+            {" · Ошибок OCR: "}{Object.keys(recognition.status?.errors ?? {}).length}
+          </p>
+        )}
         {(recognitionError || recognition.connectionError) && (
           <p className="request-error" role="alert">{recognitionError || recognition.connectionError}</p>
         )}

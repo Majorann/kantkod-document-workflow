@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from backend import main
 from backend.core.library import get_library
+from backend.deepseek import ModelResponse, ModelUnavailable
 from backend.schemas import AnalysisResult
 
 
@@ -41,8 +42,9 @@ class CompletenessApiTest(unittest.IsolatedAsyncioTestCase):
 
         pages = [
             {"number": 1, "fragments": [
-                {"fragment_id": "ref-1", "line": 1, "text": "согласно приложению № 1"},
-                {"fragment_id": "ref-2", "line": 2, "text": "согласно приложению № 2"},
+                {"fragment_id": "act-title", "line": 1, "text": "Постановление № 42"},
+                {"fragment_id": "ref-1", "line": 2, "text": "согласно приложению № 1"},
+                {"fragment_id": "ref-2", "line": 3, "text": "согласно приложению № 2"},
             ]},
             {"number": 2, "fragments": [
                 {"fragment_id": "heading-1", "line": 1, "text": "Приложение № 1 к постановлению № 42"},
@@ -76,6 +78,11 @@ class CompletenessApiTest(unittest.IsolatedAsyncioTestCase):
                 })
                 self.write_json(root / card["appendix_check"], packet)
             documents.append(card)
+        for document_id, approved in (("auto", []), ("live", ["ref-1", "ref-2", "heading-1"])):
+            documents.append({
+                **documents[0], "id": document_id, "number": None, "appendix_check": None,
+                "approved_fragment_ids": approved,
+            })
         manifest = root / "library.json"
         self.write_json(manifest, documents)
         return manifest
@@ -84,7 +91,7 @@ class CompletenessApiTest(unittest.IsolatedAsyncioTestCase):
     def write_json(path, value):
         path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
 
-    def request(self, path, *, dataset_id=None):
+    def request(self, path, *, dataset_id=None, query=b""):
         method = "POST" if dataset_id is not None else "GET"
         body = json.dumps({"dataset_id": dataset_id}).encode("utf-8") if method == "POST" else b""
         scope = {
@@ -95,7 +102,7 @@ class CompletenessApiTest(unittest.IsolatedAsyncioTestCase):
             "scheme": "http",
             "path": path,
             "raw_path": path.encode("ascii"),
-            "query_string": b"",
+            "query_string": query,
             "root_path": "",
             "headers": [(b"content-type", b"application/json")],
             "server": ("test", 80),
@@ -120,13 +127,14 @@ class CompletenessApiTest(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(main.app(scope, receive, send))
         return task, received_body
 
-    async def exchange(self, path, *, dataset_id=None):
-        task, response = self.request(path, dataset_id=dataset_id)
+    async def exchange(self, path, *, dataset_id=None, query=b""):
+        task, response = self.request(path, dataset_id=dataset_id, query=query)
         await asyncio.wait_for(task, timeout=5)
         return response.result()
 
-    async def completed_result(self, dataset_id):
-        started = await self.exchange(ANALYSES_URL, dataset_id=dataset_id)
+    async def completed_result(self, dataset_id, *, allow_model=False):
+        query = b"allow_model=true" if allow_model else b""
+        started = await self.exchange(ANALYSES_URL, dataset_id=dataset_id, query=query)
         self.assertEqual(started["status"], 202)
         run = json.loads(started["body"])
         self.assertEqual(run["state"], "running")
@@ -203,6 +211,36 @@ class CompletenessApiTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(row["found_page"])
             self.assertIn("страницах PDF 3", row["reason"])
         self.page_count.assert_called_once()
+
+    async def test_new_pdf_has_positive_proof_but_no_automatic_absence(self):
+        result = await self.completed_result("auto")
+        found, review = result["checks"]
+        self.assertEqual((found["status"], found["found_page"]), ("pass", 2))
+        self.assertEqual([item["side"] for item in found["evidence"]], ["reference", "appendix"])
+        self.assertEqual(review["status"], "needs_review")
+        self.assertIn("Отсутствие приложения требует ручной сверки", review["reason"])
+
+    async def test_live_request_requires_approval_and_remains_subject_to_rules(self):
+        model_response = ModelResponse(mock=False, data={
+            "matches": [{"reference_id": "ref-2", "appendix_id": "heading-1"}],
+            "unmatched_reference_ids": ["ref-1"],
+        })
+        with patch.dict(os.environ, {"DEEPSEEK_MODE": "live", "DEEPSEEK_DATA_TRANSFER_APPROVED": "true"}), (
+            patch("backend.checks.completeness.request_json", return_value=model_response)
+        ) as model:
+            await self.completed_result("auto", allow_model=True)
+            await self.completed_result("live")
+            model.assert_not_called()
+            result = await self.completed_result("live", allow_model=True)
+            model.assert_called_once()
+            self.assertEqual([item.fragment_id for item in model.call_args.args[0]], ["ref-1", "ref-2", "heading-1"])
+            self.assertIs(result["mock"], False)
+            self.assertEqual([row["status"] for row in result["checks"]], ["needs_review", "needs_review"])
+            self.assertIn("отличается номер", result["checks"][1]["reason"])
+            model.side_effect = ModelUnavailable("Unavailable")
+            result = await self.completed_result("live", allow_model=True)
+            self.assertTrue(all(row["status"] == "needs_review" and "DeepSeek" in row["reason"]
+                                for row in result["checks"]))
 
     async def test_unknown_dataset_and_unknown_run_return_404(self):
         response = await self.exchange(ANALYSES_URL, dataset_id="unknown")

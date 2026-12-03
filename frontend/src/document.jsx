@@ -1,14 +1,18 @@
 import React, { useEffect, useState } from "react";
 import { Filing } from "./cases.jsx";
+import { Completeness } from "./completeness.jsx";
 import { DocumentChat } from "./document-chat.jsx";
 import { DocumentStatus } from "./document-status.jsx";
+import { Projects } from "./projects.jsx";
 import {
-  DocumentDate, documentUrl, libraryUrl, pdfPage, PdfLink, RequestError, SourceLink, useResource,
+  DocumentDate, documentUrl, libraryUrl, pdfPage, PdfLink, readJson, RequestError, SourceLink, useResource,
 } from "./ui.jsx";
 
 const tabs = [
   { id: "chat", label: "Чат" },
   { id: "relationships", label: "Связи", title: "Связи и приложения" },
+  { id: "completeness", label: "Комплектность" },
+  { id: "projects", label: "Редакции и черновик" },
   { id: "filing", label: "Дело" },
   { id: "rubrics", label: "Рубрики" },
 ];
@@ -92,7 +96,7 @@ function Relationships({ document, showPage }) {
   );
 }
 
-export function DocumentWorkspace({ document, cases, recognition, rubricControls, chats, chatId }) {
+export function DocumentWorkspace({ document, documents, cases, recognition, rubricControls, chats, chatId, allowModel }) {
   const [tab, setTab] = useState("chat");
   const [openedSource, setOpenedSource] = useState(null);
   const [compact, setCompact] = useState(() => window.matchMedia(compactViewport).matches);
@@ -194,6 +198,14 @@ export function DocumentWorkspace({ document, cases, recognition, rubricControls
           <div className="tab-content" role="tabpanel" id="panel-filing" aria-labelledby="tab-filing" tabIndex={0}
             hidden={tab !== "filing"}>
             <Filing document={document} cases={cases} />
+          </div>
+          <div className="tab-content" role="tabpanel" id="panel-completeness" aria-labelledby="tab-completeness"
+            hidden={tab !== "completeness"}>
+            <Completeness document={document} readJson={readJson} allowModel={allowModel} showPage={showPage} />
+          </div>
+          <div className="tab-content" role="tabpanel" id="panel-projects" aria-labelledby="tab-projects"
+            hidden={tab !== "projects"}>
+            <Projects document={document} documents={documents} showPage={showPage} />
           </div>
           <div className="tab-content" role="tabpanel" id="panel-rubrics" aria-labelledby="tab-rubrics" tabIndex={0}
             hidden={tab !== "rubrics"}>

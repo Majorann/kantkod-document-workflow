@@ -482,7 +482,7 @@ h1:focus-visible { outline-offset: 5px; }
 .filing-form, .rubric-form { display: grid; align-content: start; gap: var(--space-2); }
 .control-label { font: 500 var(--control) var(--font); }
 
-select, #new-rubric {
+select, #new-rubric, .filing-form textarea, .filing-form input[type="text"] {
   width: 100%;
   min-width: 0;
   min-height: var(--control-height);
@@ -564,7 +564,7 @@ main .empty + .inventory-sheet { margin-top: var(--space-4); }
 .work-navigation { padding: var(--space-2); border-bottom: 1px solid var(--line); }
 .work-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.2fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-1);
   padding: var(--space-1);
   border-radius: var(--control-radius);
@@ -769,6 +769,7 @@ blockquote {
 .review { color: var(--review); background: var(--review-tint); }
 .matched { color: var(--accent); background: var(--accent-tint); }
 .filing, .rubric-controls { display: grid; gap: var(--space-5); }
+.project-preview { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .assignment { border-bottom: 1px solid var(--line); padding-bottom: var(--space-4); }
 .assignment-name { margin-block: var(--space-1); font-weight: 600; }
 .filing-form .button, .rubric-form .button { justify-self: start; margin-top: var(--space-2); }

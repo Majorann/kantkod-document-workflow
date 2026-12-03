@@ -158,12 +158,14 @@ export function CaseEditor({ editor, cases, onClose, onSaved }) {
 }
 
 export function Filing({ document, cases }) {
+  const suggestion = useResource(`${libraryUrl}/${encodeURIComponent(document.id)}/case-suggestion`);
   const [choice, setChoice] = useState("");
   const [notice, setNotice] = useState(null);
   const saving = cases.pendingIds.includes(document.id);
   const list = cases.data ?? [];
   const current = list.find((item) => item.documents.some(({ id }) => id === document.id));
   const selected = list.find((item) => item.id === (choice || current?.id));
+  const suggested = list.find((item) => item.id === suggestion.data?.case_id);
 
   async function confirm(event) {
     event.preventDefault();
@@ -194,6 +196,17 @@ export function Filing({ document, cases }) {
       </div>
       {list.length ? (
         <form className="filing-form" onSubmit={confirm} aria-busy={saving}>
+          {suggested && !current && (
+            <div className="assignment">
+              <p>Подходит дело {suggested.index} · {suggested.title}</p>
+              <p className="meta-label">
+                Найдено «{suggestion.data.phrase}»{suggestion.data.page ? ` на стр. ${suggestion.data.page}` : " в названии"}.
+              </p>
+              <button type="button" className="button secondary" disabled={saving || choice === suggested.id}
+                onClick={() => { setChoice(suggested.id); setNotice(null); }}>Выбрать это дело</button>
+            </div>
+          )}
+          {suggestion.error && !current && <RequestError message={suggestion.error} retry={suggestion.retry} />}
           <label className="control-label" htmlFor="case-choice">Дело по номенклатуре</label>
           <select id="case-choice" value={selected?.id ?? ""} disabled={saving}
             aria-describedby={selected ? "case-retention" : undefined}

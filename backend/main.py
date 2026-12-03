@@ -12,17 +12,18 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from .checks.completeness import run_completeness
+from .checks.completeness import analyze_completeness
 from .core.archive import ArchiveSourceChanged, CHUNK_SIZE, build_archive
 from .core.document_relationships import Relationship, find_relationships
 from .core.document_chat import CaseChatRequest, ChatReply, ChatRequest, chat, chat_case
 from .core.document_search import SearchRequest, SearchResult, search
 from .core.filing import (
     CaseAssignment, CaseCreate, CaseDefinition, CaseInventory, CaseSettings, DuplicateCaseIndex,
-    assign, assigned_case, case_catalog, case_settings, create_case, inventory, update_case,
+    CaseSuggestion, assign, assigned_case, case_catalog, case_settings, create_case, inventory, suggest_case, update_case,
 )
 from .core.library import Document, DocumentCard, LibraryEntry, read_library, uploads_path
 from .core.recognition_queue import RecognitionQueue, RecognitionSettings, RecognitionStatus
+from .core.revisions import RevisionComparison, compare_revisions
 from .core.rubrics import (
     DuplicateRubric,
     RubricAssignment,
@@ -61,24 +62,27 @@ def find_analysis(analysis_id: str) -> AnalysisState:
     return analyses[analysis_id]
 
 
-async def finish_analysis(analysis: AnalysisState, source: Union[Document, AnalysisResult]) -> None:
+async def finish_analysis(
+    analysis: AnalysisState, source: Union[Document, AnalysisResult], allow_model: bool,
+) -> None:
     if isinstance(source, AnalysisResult):
         await asyncio.sleep(0.5)
         result = source.model_copy(update={"analysis_id": analysis.analysis_id})
     else:
+        checks, mock = await run_in_threadpool(analyze_completeness, source, allow_model=allow_model)
         result = AnalysisResult(
             analysis_id=analysis.analysis_id,
             dataset_id=analysis.dataset_id,
-            mock=analysis.mock,
-            checks=await run_in_threadpool(run_completeness, source),
+            mock=mock,
+            checks=checks,
         )
     analysis_results[analysis.analysis_id] = result
-    analyses[analysis.analysis_id] = analysis.model_copy(update={"state": "completed"})
+    analyses[analysis.analysis_id] = analysis.model_copy(update={"state": "completed", "mock": result.mock})
 
 
 @app.post("/api/v1/analyses", status_code=202, responses={404: {}})
 async def start_analysis(
-    request: AnalysisRequest, background_tasks: BackgroundTasks
+    request: AnalysisRequest, background_tasks: BackgroundTasks, allow_model: bool = False,
 ) -> AnalysisState:
     source: Optional[Union[Document, AnalysisResult]] = mock_results.get(request.dataset_id)
     if source is None:
@@ -94,7 +98,7 @@ async def start_analysis(
         state="running",
     )
     analyses[analysis.analysis_id] = analysis
-    background_tasks.add_task(finish_analysis, analysis, source)
+    background_tasks.add_task(finish_analysis, analysis, source, allow_model)
     return analysis
 
 
@@ -366,6 +370,33 @@ def case_for_assignment(case_id: str) -> CaseDefinition:
     if not case:
         raise HTTPException(status_code=404, detail="Дело не найдено в номенклатуре.")
     return case
+
+
+@app.get("/api/v1/library/{document_id}/compare")
+def compare_documents(document_id: str, previous_id: str) -> RevisionComparison:
+    library = library_or_error()
+    current, previous = library.get(document_id), library.get(previous_id)
+    if current is None or previous is None:
+        raise HTTPException(status_code=404, detail="Одна из редакций не найдена.")
+    if current.entry.id == previous.entry.id:
+        raise HTTPException(status_code=422, detail="Выберите две разные карточки.")
+    try:
+        return compare_revisions(previous, current)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    except (OSError, RuntimeError):
+        raise HTTPException(status_code=503, detail="Не удалось прочитать оригиналы для сравнения.") from None
+
+
+@app.get("/api/v1/library/{document_id}/case-suggestion")
+def recommend_case(document_id: str) -> Optional[CaseSuggestion]:
+    document = library_or_error().get(document_id)
+    if not document:
+        raise HTTPException(status_code=404, detail="Документ не найден.")
+    try:
+        return suggest_case(document, case_catalog())
+    except (OSError, ValueError, sqlite3.Error):
+        raise HTTPException(status_code=503, detail="Не удалось загрузить номенклатуру.") from None
 
 
 @app.put("/api/v1/library/{document_id}/case")

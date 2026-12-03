@@ -23,6 +23,10 @@ MORE_NUMBERS = re.compile(
 )
 PARENT_CUE = re.compile(r"\s*к\s+\S", re.I)
 ACT_TITLE = re.compile(r"^\s*постановление\b", re.I | re.M)
+OPENING_NUMBER = re.compile(
+    rf"\s*(?:(?:от\s+)?(?:\d{{1,2}}\s+[а-яё]+\s+\d{{4}}|\d{{1,2}}\.\d{{1,2}}\.\d{{4}})"
+    rf"\s*(?:г\.\s*)?)?{NUMBER_SIGN}\s*([0-9][\w/-]*)\b", re.I,
+)
 
 
 @dataclass(frozen=True)
@@ -114,6 +118,16 @@ def references_on_page(fragments: list[Fragment], parent_id: Optional[str]) -> l
     return marks
 
 
+def infer_act_number(document: DocumentOcr) -> Optional[str]:
+    first_page = next((page for page in document.pages if page.number == 1), None)
+    if not first_page:
+        return None
+    opening = "\n".join(fragment.text for fragment in first_page.fragments[:6])
+    title = ACT_TITLE.search(opening)
+    citation = OPENING_NUMBER.match(opening, title.end()) if title else None
+    return citation[1] if citation else None
+
+
 def prepare_draft(document: DocumentOcr, act_number: Optional[str] = None) -> ReviewPacket:
     pages = sorted(document.pages, key=lambda page: page.number)
     page_numbers = [page.number for page in pages]
@@ -132,12 +146,9 @@ def prepare_draft(document: DocumentOcr, act_number: Optional[str] = None) -> Re
         and heading.act_number and heading.act_number.casefold() == expected_act
     )
     active_section = None
-    if expected_act and pages and pages[0].number == 1:
-        opening = "\n".join(fragment.text for fragment in pages[0].fragments[:6])
-        title = ACT_TITLE.search(opening)
-        citation = ACT_NUMBER.search(opening, title.end()) if title else None
-        if citation and citation[1].casefold() == expected_act:
-            active_section = ACT
+    opening_number = infer_act_number(document)
+    if opening_number and opening_number.casefold() == expected_act:
+        active_section = ACT
     previous_page = 0
     references, headings = [], []
     for page, heading in zip(pages, page_headings):

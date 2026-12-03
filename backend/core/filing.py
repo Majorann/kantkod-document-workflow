@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, StringConstraints, TypeAdapter
 
+from .document_relationships import normalize_title
 from .library import Document, DocumentCard, library_path
 from .local_io import write_atomic
 
@@ -15,6 +16,7 @@ class CaseDefinition(BaseModel):
     index: str = Field(min_length=1)
     title: str = Field(min_length=1)
     retention: str = Field(min_length=1)
+    keywords: list[str] = Field(default_factory=list, exclude=True)
 
 
 class CaseAssignment(BaseModel):
@@ -23,6 +25,35 @@ class CaseAssignment(BaseModel):
 
 class CaseInventory(CaseDefinition):
     documents: list[DocumentCard] = Field(default_factory=list)
+
+
+class CaseSuggestion(BaseModel):
+    case_id: str
+    phrase: str
+    page: Optional[int] = None
+
+
+def suggest_case(document: Document, catalog: dict[str, CaseDefinition]) -> Optional[CaseSuggestion]:
+    matches = {}
+    title = normalize_title(document.entry.title)
+    pages = {
+        page.number: normalize_title(" ".join(fragment.text for fragment in page.fragments))
+        for page in document.ocr.pages
+    } if document.ocr else {}
+    for case in catalog.values():
+        for phrase in case.keywords:
+            normalized = normalize_title(phrase)
+            if not normalized:
+                continue
+            pattern = f" {normalized} "
+            page_number = None
+            if pattern not in f" {title} ":
+                page_number = next((page for page, content in pages.items() if pattern in f" {content} "), None)
+                if page_number is None:
+                    continue
+            matches[case.id] = CaseSuggestion(case_id=case.id, phrase=phrase, page=page_number)
+            break
+    return next(iter(matches.values())) if len(matches) == 1 else None
 
 
 class CaseSettings(BaseModel):

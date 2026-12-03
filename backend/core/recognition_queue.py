@@ -121,10 +121,12 @@ class RecognitionQueue:
                 document = self.manual.pop(next(iter(self.manual)))
             else:
                 try:
-                    documents = self.library()
+                    documents = await asyncio.to_thread(self.library)
                 except (OSError, ValueError):
                     logger.exception("Could not read the library for automatic OCR")
                     return
+                if self.manual or not self.automatic:
+                    continue
                 document = next((item for item in documents.values()
                                  if item.ocr is None and item.entry.id not in self.errors), None)
                 if document is None:

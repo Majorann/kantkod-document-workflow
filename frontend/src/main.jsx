@@ -96,7 +96,8 @@ function App() {
       <main className={browsing ? "page search-page" : "page"}>
         <SearchChat active={browsing} threadId={threadId} chats={chats} library={library} cases={cases} rubrics={rubrics}
           allowModel={allowModel} onCreate={(id) => { window.location.hash = searchUrl(id, page.section); }} />
-        {opened && current && <DocumentWorkspace key={current.id} document={current} cases={cases}
+        {opened && current && <DocumentWorkspace key={current.id} document={current} documents={library.data}
+          cases={cases} allowModel={allowModel}
           recognition={recognition} chats={chats} chatId={page.chatId}
           rubricControls={<RubricControls rubrics={rubrics.data} error={rubrics.error}
             currentRubricId={rubrics.data?.find((rubric) => rubric.document_ids.includes(current.id))?.id}
@@ -111,7 +112,7 @@ function App() {
         )}
         {inventory && <Inventory cases={cases} caseId={page.id} documentId={page.documentId}
           library={library} chats={chats} onEdit={setCaseEditor} />}
-        {checking && <Completeness documents={library.data ?? []} readJson={readJson} />}
+        {checking && <Completeness documents={library.data ?? []} readJson={readJson} allowModel={allowModel} />}
       </main>
       {caseEditor && <CaseEditor editor={caseEditor} cases={cases} onClose={() => setCaseEditor(null)} onSaved={onCaseSaved} />}
     </div>

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { SourceLink } from "./ui.jsx";
 
 const analysisUrl = "/api/v1/analyses";
 const statusLabels = {
@@ -10,7 +11,7 @@ const statusLabels = {
 const evidenceLabels = { reference: "Ссылка", appendix: "Заголовок", context: "Контекст", external: "Внешний источник" };
 const localPdfUrl = /^\/api\/v1\/library\/[a-zA-Z0-9_-]+\/pdf(?:#page=[1-9]\d*)?$/;
 
-function CheckRow({ check }) {
+function CheckRow({ check, document, showPage }) {
   return (
     <article className="surface card completeness-row">
       <h3>{check.expected_appendix}</h3>
@@ -23,24 +24,34 @@ function CheckRow({ check }) {
       {check.evidence.length > 0 && (
         <details>
           <summary>Открыть доказательства</summary>
-          {check.evidence.map((item, index) => (
-            <div key={`${item.side}-${item.fragment_id}-${index}`} className="check-evidence">
-              <p><strong>{evidenceLabels[item.side]}</strong> · {item.locator}</p>
-              <p className="muted">{item.source}</p>
-              <blockquote>{item.quote}</blockquote>
-              {localPdfUrl.test(item.pdf_url ?? "") && (
-                <a href={item.pdf_url} target="_blank" rel="noreferrer">Открыть {item.side === "context" && !item.pdf_url.includes("#page=") ? "PDF" : "страницу в PDF"}</a>
-              )}
-            </div>
-          ))}
+          {check.evidence.map((item, index) => {
+            const page = document && item.pdf_url?.startsWith(document.pdf_url)
+              ? /^#page=([1-9]\d*)$/.exec(item.pdf_url.slice(document.pdf_url.length))
+              : null;
+            return (
+              <div key={`${item.side}-${item.fragment_id}-${index}`} className="check-evidence">
+                <p><strong>{evidenceLabels[item.side]}</strong> · {item.locator}</p>
+                <p className="muted">{item.source}</p>
+                <blockquote>{item.quote}</blockquote>
+                {page ? (
+                  <SourceLink source={{ document_id: document.id, pdf_url: document.pdf_url, page: Number(page[1]) }}
+                    showPage={showPage}>Открыть стр. {page[1]}</SourceLink>
+                ) : localPdfUrl.test(item.pdf_url ?? "") && (
+                  <a href={item.pdf_url} target="_blank" rel="noreferrer">Открыть {item.pdf_url.includes("#page=") ? "страницу в PDF" : "PDF"}</a>
+                )}
+              </div>
+            );
+          })}
         </details>
       )}
     </article>
   );
 }
 
-export function Completeness({ documents, readJson }) {
-  const [documentId, setDocumentId] = useState("");
+export function Completeness({ documents, document, readJson, allowModel, showPage }) {
+  const [selectedId, setSelectedId] = useState("");
+  const documentId = document?.id ?? selectedId;
+  const Heading = document ? "h2" : "h1";
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
@@ -61,7 +72,7 @@ export function Completeness({ documents, readJson }) {
     setReviewOnly(false);
     const timeout = window.setTimeout(() => controller.abort("timeout"), 30000);
     try {
-      const state = await readJson(analysisUrl, {
+      const state = await readJson(allowModel ? `${analysisUrl}?allow_model=true` : analysisUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ dataset_id: documentId }),
@@ -87,24 +98,24 @@ export function Completeness({ documents, readJson }) {
 
   const checks = result?.checks ?? [];
   const visible = checks.map((check, index) => ({ check, index })).filter(
-    ({ check }) => !reviewOnly || check.status === "needs_review",
+    ({ check }) => !reviewOnly || ["needs_review", "external_source_unavailable"].includes(check.status),
   );
 
   return (
     <section id="completeness" aria-label="Проверка комплектности">
-      <h1 tabIndex={-1}>Проверка комплектности</h1>
+      <Heading tabIndex={-1}>Проверка комплектности</Heading>
       <form className="surface card" onSubmit={submit}>
         <div className="actions">
-          <label htmlFor="completeness-document">Документ для проверки</label>
-          <select id="completeness-document" value={documentId} disabled={running}
+          {!document && <label htmlFor="completeness-document">Документ для проверки</label>}
+          {!document && <select id="completeness-document" value={documentId} disabled={running}
             onChange={(event) => {
-              setDocumentId(event.target.value);
+              setSelectedId(event.target.value);
               setResult(null);
               setError("");
             }}>
             <option value="">Выберите документ</option>
             {documents.map((document) => <option key={document.id} value={document.id}>{document.title}</option>)}
-          </select>
+          </select>}
           <button className="button primary" type="submit" disabled={!documentId || running}>Проверить приложения</button>
         </div>
       </form>
@@ -113,13 +124,15 @@ export function Completeness({ documents, readJson }) {
       {result && (
         <>
           <p role="status">Проверка завершена. Строк: {checks.length}.</p>
-          {result.mock && <p className="muted">Предложения модели из локального mock.</p>}
+          <p className="muted">{result.mock ? "Локальная проверка" : "Предложения DeepSeek сверены по OCR"}</p>
           <label className="permission">
             <input type="checkbox" checked={reviewOnly} onChange={(event) => setReviewOnly(event.target.checked)} />
             Только ручная сверка
           </label>
           {visible.length === 0 && <p>{reviewOnly ? "Строк для ручной сверки нет." : "Строк проверки нет."}</p>}
-          {visible.map(({ check, index }) => <CheckRow key={`${check.position.id}-${index}`} check={check} />)}
+          {visible.map(({ check, index }) => (
+            <CheckRow key={`${check.position.id}-${index}`} check={check} document={document} showPage={showPage} />
+          ))}
         </>
       )}
     </section>

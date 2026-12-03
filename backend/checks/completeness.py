@@ -1,7 +1,8 @@
 import hashlib
+import os
 import re
 from bisect import bisect_left
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -10,7 +11,9 @@ from ..core.appendix_links import resolve_appendix_links
 from ..core.document_relationships import normalize_title
 from ..core.library import Document, library_path
 from ..core.ocr import pdf_page_count
-from ..deepseek import ModelResponse
+from ..deepseek import (
+    Fragment as ModelFragment, IncompleteModelResponse, ModelResponse, ModelUnavailable, request_json,
+)
 from ..schemas import Check, Evidence, Position
 
 
@@ -83,7 +86,9 @@ def locate_marks(document: Document, packet: ReviewPacket) -> dict[str, LocatedM
     return located
 
 
-def coverage_gap(document: Document, packet: ReviewPacket, page_count: int) -> Optional[str]:
+def coverage_gap(
+    document: Document, packet: ReviewPacket, page_count: int, *, require_review: bool = True,
+) -> Optional[str]:
     expected = set(range(1, page_count + 1))
     ocr_pages = [page.number for page in document.ocr.pages]
     with_text = {page.number for page in document.ocr.pages if any(line.text.strip() for line in page.fragments)}
@@ -94,7 +99,7 @@ def coverage_gap(document: Document, packet: ReviewPacket, page_count: int) -> O
     if missing_ocr:
         return f"Неполный OCR: нет текста на страницах PDF {', '.join(map(str, sorted(missing_ocr)))}."
     missing_review = expected - set(packet.reviewed_pages)
-    if missing_review:
+    if require_review and missing_review:
         return f"Не подтверждён просмотр страниц PDF {', '.join(map(str, sorted(missing_review)))}."
     return None
 
@@ -109,9 +114,12 @@ def evidence(document: Document, span: LocatedMark, side: Literal["reference", "
     )
 
 
-def appendices(document: Document, packet: ReviewPacket, page_count: int) -> list[Check]:
+def appendices(
+    document: Document, packet: ReviewPacket, page_count: int, *,
+    automatic: bool = False, mock: bool = True, model_error: str = "",
+) -> list[Check]:
     located = locate_marks(document, packet)
-    gap = coverage_gap(document, packet, page_count)
+    gap = coverage_gap(document, packet, page_count, require_review=not automatic)
     headings = [located[mark.fragment_ids[0]] for mark in packet.headings if mark.fragment_ids[0] in located]
     def refers_to_act(heading: LocatedMark) -> bool:
         parent = TO_ACT.search(heading.text)
@@ -155,7 +163,7 @@ def appendices(document: Document, packet: ReviewPacket, page_count: int) -> lis
     catalog_uncertain = (len(headings) != len(packet.headings)
                          or any(None in key for key in heading_keys.values()))
     resolution = resolve_appendix_links(
-        document.ocr, ModelResponse(mock=True, data=packet.proposal),
+        document.ocr, ModelResponse(mock=mock, data=packet.proposal),
         selected_fragment_ids=frozenset(located),
     )
     reference_ids = {mark.fragment_ids[0] for mark in packet.references}
@@ -203,6 +211,8 @@ def appendices(document: Document, packet: ReviewPacket, page_count: int) -> lis
             row.reason = "В ссылке не удалось однозначно прочитать номер приложения."
         elif parent is None:
             row.reason = "Не удалось подтвердить родительский раздел ссылки."
+        elif model_error:
+            row.reason = model_error
         elif resolution.review_reasons:
             row.reason = resolution.review_reasons[0]
         elif len(matching) > 1 or len(suggested) > 1 or (suggested and unmatched):
@@ -211,12 +221,14 @@ def appendices(document: Document, packet: ReviewPacket, page_count: int) -> lis
             row.reason = "У предложенного заголовка отличается номер или родительский раздел."
         elif catalog_uncertain:
             row.reason = "Есть заголовок с неподтверждённым номером, родительским разделом или фрагментом OCR."
-        elif not packet.heading_inventory_complete:
+        elif not automatic and not packet.heading_inventory_complete:
             row.reason = "Не подтверждена полнота перечня заголовков приложений."
         elif suggested:
             row.status = "pass"
             row.found_page = located[next(iter(suggested))].page
             row.reason = "Номер и родительский раздел совпали. Найден один подтверждённый заголовок."
+        elif automatic and not matching:
+            row.reason = "В OCR нет однозначного заголовка. Отсутствие приложения требует ручной сверки PDF."
         elif unmatched and not matching:
             row.status = "mismatch"
             row.reason = f"Проверены все {page_count} физические страницы PDF. Подходящий заголовок отсутствует."
@@ -231,7 +243,10 @@ def appendices(document: Document, packet: ReviewPacket, page_count: int) -> lis
         else:
             row.reason = "Ответ модели не подтверждает связь по этой ссылке."
         rows.append(row)
-    return rows or [review(document, gap or "В разметке нет ссылок на приложения для проверки.")]
+    empty_reason = "В OCR не удалось выделить пронумерованные ссылки на приложения." if automatic else (
+        "В разметке нет ссылок на приложения для проверки."
+    )
+    return rows or [review(document, gap or empty_reason)]
 
 
 def number(pattern: re.Pattern, quote: str) -> Optional[int]:
@@ -254,25 +269,101 @@ def review(
     )
 
 
+def local_proposal(packet: ReviewPacket, located: dict[str, LocatedMark]) -> dict[str, Any]:
+    headings: dict[tuple[int, str], list[str]] = {}
+    for mark in packet.headings:
+        span = located[mark.fragment_ids[0]]
+        heading_number = number(HEADING, span.text)
+        if heading_number is not None and mark.parent_id:
+            headings.setdefault((heading_number, mark.parent_id), []).append(span.id)
+
+    matches, unmatched = [], []
+    for mark in packet.references:
+        span = located[mark.fragment_ids[0]]
+        reference_number = number(REFERENCE, span.text)
+        candidates = headings.get((reference_number, mark.parent_id), []) if reference_number and mark.parent_id else []
+        if candidates:
+            matches.extend({"reference_id": span.id, "appendix_id": candidate} for candidate in candidates)
+        else:
+            unmatched.append(span.id)
+    return {"matches": matches, "unmatched_reference_ids": unmatched}
+
+
+def model_proposal(document: Document, packet: ReviewPacket) -> Optional[ModelResponse]:
+    if os.getenv("DEEPSEEK_MODE") != "live" or os.getenv("DEEPSEEK_DATA_TRANSFER_APPROVED") != "true":
+        return None
+    marks = [*packet.references, *packet.headings]
+    required_ids = {fragment_id for mark in marks for fragment_id in mark.fragment_ids}
+    if (not packet.references or not packet.headings or len(marks) > 8
+            or not required_ids <= document.entry.approved_fragment_ids):
+        return None
+    raw_lines = {part.fragment_id: part.text for page in document.ocr.pages for part in page.fragments}
+    fragments = [
+        ModelFragment(
+            fragment_id=mark.fragment_ids[0], text="\n".join(raw_lines[part] for part in mark.fragment_ids),
+        )
+        for mark in marks
+    ]
+    if sum(len(fragment.text) for fragment in fragments) > 12000:
+        return None
+    return request_json(
+        fragments, approved_fragment_ids=document.entry.approved_fragment_ids,
+        instructions=(
+            f"The first {len(packet.references)} fragments are references; the rest are headings. "
+            'Return {"matches":[{"reference_id":"...","appendix_id":"..."}],'
+            '"unmatched_reference_ids":["..."]}. Link only when both appendix number and '
+            "parent section agree. Leave uncertain references out of both arrays."
+        ),
+    )
+
+
 def run_completeness(document: Document) -> list[Check]:
+    return analyze_completeness(document)[0]
+
+
+def analyze_completeness(document: Document, *, allow_model: bool = False) -> tuple[list[Check], bool]:
     if document.ocr is None:
-        return [review(document, "Для документа нет сохранённого OCR.")]
-    if document.entry.appendix_check is None:
-        return [review(document, "Для документа нет локальной разметки ссылок, заголовков и охвата страниц.")]
+        return [review(document, "Для документа нет сохранённого OCR.")], True
+
+    automatic = document.entry.appendix_check is None
     try:
-        path = library_path().parent / document.entry.appendix_check
-        packet = ReviewPacket.model_validate_json(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return [review(document, "Не удалось прочитать локальную разметку комплекта.")]
-    try:
+        if automatic:
+            from ..core.appendix_draft import infer_act_number, prepare_draft
+
+            if document.entry.number is None:
+                document = replace(document, entry=document.entry.model_copy(update={
+                    "number": infer_act_number(document.ocr),
+                }))
+            packet = prepare_draft(document.ocr, document.entry.number)
+            packet.proposal = local_proposal(packet, locate_marks(document, packet))
+        else:
+            try:
+                path = library_path().parent / document.entry.appendix_check
+                packet = ReviewPacket.model_validate_json(path.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                return [review(document, "Не удалось прочитать локальную разметку комплекта.")], True
+
         digest = hashlib.sha256()
         with document.path.open("rb") as pdf:
             for chunk in iter(lambda: pdf.read(1024 * 1024), b""):
                 digest.update(chunk)
         if packet.sha256 != document.ocr.sha256 or packet.sha256 != digest.hexdigest():
-            return [review(document, "Версии PDF, OCR и разметки не совпадают.")]
-        return appendices(document, packet, pdf_page_count(document.path))
+            return [review(document, "Версии PDF, OCR и разметки не совпадают.")], True
+        page_count = pdf_page_count(document.path)
+        model_error = ""
+        response = None
+        if allow_model and automatic and not coverage_gap(document, packet, page_count, require_review=False):
+            try:
+                response = model_proposal(document, packet)
+            except (ModelUnavailable, IncompleteModelResponse, PermissionError, ValueError):
+                model_error = "Не удалось получить пригодный ответ DeepSeek. Сверьте цитаты вручную."
+        if response is not None:
+            packet.proposal = response.data
+        mock = response is None or response.mock
+        return appendices(
+            document, packet, page_count, automatic=automatic, mock=mock, model_error=model_error,
+        ), mock
     except OSError:
-        return [review(document, "Не удалось прочитать оригинал PDF для сверки версии.")]
+        return [review(document, "Не удалось прочитать оригинал PDF для сверки версии.")], True
     except (ValueError, RuntimeError) as error:
-        return [review(document, str(error))]
+        return [review(document, str(error))], True

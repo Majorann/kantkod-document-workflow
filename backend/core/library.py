@@ -108,7 +108,7 @@ def generated_ocr_path(document_id: str) -> Path:
     return library_path().parent / "ocr" / f"{document_id}.json"
 
 
-@lru_cache(maxsize=256)
+@lru_cache(maxsize=1024)
 def read_generated_ocr(path: Path, pdf: Path, stamp: tuple[int, ...]) -> Optional[DocumentOcr]:
     try:
         result = DocumentOcr.model_validate_json(path.read_bytes())
