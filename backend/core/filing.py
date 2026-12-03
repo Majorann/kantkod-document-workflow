@@ -1,7 +1,10 @@
+import sqlite3
+from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Iterator, Optional
+from uuid import uuid4
 
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, StringConstraints, TypeAdapter
 
 from .library import Document, DocumentCard, library_path
 from .local_io import write_atomic
@@ -22,7 +25,21 @@ class CaseInventory(CaseDefinition):
     documents: list[DocumentCard] = Field(default_factory=list)
 
 
-def case_catalog() -> dict[str, CaseDefinition]:
+class CaseSettings(BaseModel):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    instructions: Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)] = ""
+
+
+class CaseCreate(CaseSettings):
+    index: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    retention: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+
+
+class DuplicateCaseIndex(ValueError):
+    pass
+
+
+def nomenclature() -> dict[str, CaseDefinition]:
     path = library_path().with_name("nomenclature.json")
     if not path.is_file():
         return {}
@@ -31,6 +48,92 @@ def case_catalog() -> dict[str, CaseDefinition]:
     if len(catalog) != len(cases):
         raise ValueError("В номенклатуре повторяется ID дела.")
     return catalog
+
+
+def case_store_path() -> Path:
+    return library_path().with_name("case-projects.sqlite3")
+
+
+def has_case_table(connection: sqlite3.Connection) -> bool:
+    return connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'case_projects'"
+    ).fetchone() is not None
+
+
+@contextmanager
+def case_store() -> Iterator[sqlite3.Connection]:
+    path = case_store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS case_projects (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                instructions TEXT NOT NULL,
+                case_index TEXT,
+                retention TEXT
+            )
+        """)
+        yield connection
+
+
+def case_catalog(connection: sqlite3.Connection | None = None) -> dict[str, CaseDefinition]:
+    if connection is None:
+        path = case_store_path()
+        if not path.is_file():
+            return nomenclature()
+        with closing(sqlite3.connect(path)) as store:
+            return case_catalog(store)
+    cases = nomenclature()
+    if not has_case_table(connection):
+        return cases
+    for case_id, title, index, retention in connection.execute(
+        "SELECT id, title, case_index, retention FROM case_projects ORDER BY rowid"
+    ):
+        if case_id in cases:
+            cases[case_id] = cases[case_id].model_copy(update={"title": title})
+        elif index is not None:
+            cases[case_id] = CaseDefinition(id=case_id, title=title, index=index, retention=retention)
+    return cases
+
+
+def create_case(request: CaseCreate) -> CaseInventory:
+    case = CaseInventory(id=uuid4().hex, title=request.title, index=request.index, retention=request.retention)
+    with case_store() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if any(item.index.casefold() == case.index.casefold() for item in case_catalog(connection).values()):
+            raise DuplicateCaseIndex
+        connection.execute(
+            "INSERT INTO case_projects (id, title, instructions, case_index, retention) VALUES (?, ?, ?, ?, ?)",
+            (case.id, case.title, request.instructions, case.index, case.retention),
+        )
+    return case
+
+
+def case_settings(case_id: str) -> CaseSettings:
+    path = case_store_path()
+    if not path.is_file():
+        return CaseSettings.model_construct(title=nomenclature()[case_id].title, instructions="")
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("BEGIN")
+        case = case_catalog(connection)[case_id]
+        row = None
+        if has_case_table(connection):
+            row = connection.execute("SELECT instructions FROM case_projects WHERE id = ?", (case_id,)).fetchone()
+    return CaseSettings.model_construct(title=case.title, instructions=row[0] if row else "")
+
+
+def update_case(case_id: str, settings: CaseSettings) -> CaseSettings:
+    with case_store() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if case_id not in case_catalog(connection):
+            raise KeyError(case_id)
+        connection.execute(
+            "INSERT INTO case_projects (id, title, instructions) VALUES (?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET title = excluded.title, instructions = excluded.instructions",
+            (case_id, settings.title, settings.instructions),
+        )
+    return settings
 
 
 def assignment_path(document: Document) -> Path:

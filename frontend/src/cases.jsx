@@ -1,12 +1,38 @@
 import React, { useEffect, useRef, useState } from "react";
+import { DocumentChat } from "./document-chat.jsx";
 import {
-  DocumentDate, documentUrl, inventoryUrl, libraryUrl, PdfLink, RequestError, sendJson, useResource,
+  DocumentDate, documentUrl, inventoryUrl, libraryUrl, PdfLink, RequestError, sendJson, uploadPdf, useResource,
 } from "./ui.jsx";
 
-export function useCases() {
-  const cases = useResource(`${libraryUrl}/cases`);
+const casesUrl = `${libraryUrl}/cases`;
+export const documentDragType = "application/x-kantkod-document";
+
+export function acceptsCaseDrop(transfer) {
+  return transfer.types.includes(documentDragType) || transfer.types.includes("Files");
+}
+
+export function caseDropContents(transfer) {
+  const documentId = transfer.getData(documentDragType);
+  return { documentIds: documentId ? [documentId] : [], files: [...transfer.files] };
+}
+
+export function useCases(library) {
+  const cases = useResource(casesUrl);
   const inFlight = useRef(new Set());
+  const attaching = useRef(new Set());
   const [pendingIds, setPendingIds] = useState([]);
+  const [attachments, setAttachments] = useState({});
+
+  function recordAssignment(document, caseId) {
+    cases.setData((list) => (list ?? []).map((item) => {
+      const alreadyListed = item.documents.some(({ id }) => id === document.id);
+      if (item.id === caseId && !alreadyListed) return { ...item, documents: [...item.documents, document] };
+      if (item.id !== caseId && alreadyListed) {
+        return { ...item, documents: item.documents.filter(({ id }) => id !== document.id) };
+      }
+      return item;
+    }));
+  }
 
   async function assign(document, selectedCaseId) {
     const pending = inFlight.current;
@@ -18,14 +44,7 @@ export function useCases() {
       const { case_id: caseId } = await sendJson(`${libraryUrl}/${encodeURIComponent(document.id)}/case`, "PUT", {
         case_id: selectedCaseId,
       });
-      cases.setData((list) => list.map((item) => {
-        const alreadyListed = item.documents.some(({ id }) => id === document.id);
-        if (item.id === caseId && !alreadyListed) return { ...item, documents: [...item.documents, document] };
-        if (item.id !== caseId && alreadyListed) {
-          return { ...item, documents: item.documents.filter(({ id }) => id !== document.id) };
-        }
-        return item;
-      }));
+      recordAssignment(document, caseId);
       return true;
     } finally {
       pending.delete(document.id);
@@ -33,7 +52,109 @@ export function useCases() {
     }
   }
 
-  return { ...cases, pendingIds, assign };
+  async function save(values, caseId) {
+    if (caseId) {
+      const settings = await sendJson(`${casesUrl}/${encodeURIComponent(caseId)}/settings`, "PUT", values);
+      cases.setData((list) => (list ?? []).map((item) => item.id === caseId ? { ...item, title: settings.title } : item));
+      return caseId;
+    }
+    const item = await sendJson(casesUrl, "POST", values);
+    cases.setData((list) => [...(list ?? []), item]);
+    if (!cases.data) cases.retry();
+    return item.id;
+  }
+
+  async function attach(caseId, { documentIds = [], files = [] }) {
+    if ((!documentIds.length && !files.length) || attaching.current.has(caseId)) return;
+    attaching.current.add(caseId);
+    setAttachments((current) => ({ ...current, [caseId]: { pending: true } }));
+    const errors = [];
+    let added = 0;
+    for (const id of new Set(documentIds)) {
+      const document = library.data?.find((item) => item.id === id);
+      try {
+        if (!document) throw new Error("Документ не найден в библиотеке.");
+        if (!await assign(document, caseId)) throw new Error("Назначение уже сохраняется.");
+        added++;
+      } catch (error) {
+        errors.push(`${document?.title ?? id}. ${error.message}`);
+      }
+    }
+    for (const file of files) {
+      try {
+        recordAssignment(await uploadPdf(file, caseId), caseId);
+        added++;
+      } catch (error) {
+        errors.push(`${file.name}. ${error.message}`);
+      }
+    }
+    if (files.length && added) library.retry();
+    if (added) cases.retry();
+    attaching.current.delete(caseId);
+    setAttachments((current) => ({ ...current, [caseId]: { added, errors } }));
+  }
+
+  return { ...cases, pendingIds, assign, save, attach, attachments };
+}
+
+export function CaseEditor({ editor, cases, onClose, onSaved }) {
+  const dialog = useRef(null);
+  const settings = useResource(editor.id ? `${casesUrl}/${encodeURIComponent(editor.id)}/settings` : null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => { dialog.current.showModal(); }, []);
+
+  async function submit(event) {
+    event.preventDefault();
+    if (pending) return;
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    if (Object.entries(values).some(([field, value]) => field !== "instructions" && !value.trim())) {
+      setError(editor.id ? "Укажите название дела." : "Заполните название, индекс и срок хранения.");
+      return;
+    }
+    setPending(true);
+    setError("");
+    try {
+      onSaved(await cases.save(values, editor.id), editor);
+    } catch (failure) {
+      setError(failure.message);
+      setPending(false);
+    }
+  }
+
+  return (
+    <dialog className="surface case-editor" ref={dialog} aria-labelledby="case-editor-title" onClose={onClose}
+      onCancel={(event) => { if (pending) event.preventDefault(); }}>
+      <h2 id="case-editor-title">{editor.id ? "Настройки дела" : "Новое дело"}</h2>
+      {editor.id && settings.error && <RequestError message={settings.error} retry={settings.retry} />}
+      {editor.id && !settings.data && !settings.error && <p role="status">Загружаю настройки…</p>}
+      {editor.id && !settings.data && <button type="button" className="button secondary" onClick={onClose}>Закрыть</button>}
+      {(!editor.id || settings.data) && (
+        <form className="case-fields" onSubmit={submit}>
+          <label>Название<input name="title" maxLength={200} required defaultValue={settings.data?.title} /></label>
+          {!editor.id && (
+            <div className="case-fields-row">
+              <label>Индекс дела<input name="index" maxLength={80} required placeholder="01-01" /></label>
+              <label>Срок хранения<input name="retention" maxLength={120} required /></label>
+            </div>
+          )}
+          <label>Инструкции для DeepSeek<textarea name="instructions" rows={4} maxLength={4000}
+            defaultValue={settings.data?.instructions} placeholder="Например, указывай сроки и ответственных в таблице" /></label>
+          {!!(editor.files?.length || editor.documentIds?.length) && <p className="muted" role="status">
+            Будет прикреплено файлов: {(editor.files?.length ?? 0) + (editor.documentIds?.length ?? 0)}.
+          </p>}
+          {error && <RequestError message={error} />}
+          <div className="case-actions">
+            <button type="button" className="button secondary" onClick={onClose} disabled={pending}>Отмена</button>
+            <button type="submit" className="button primary" disabled={pending}>
+              {pending ? "Сохраняю…" : editor.id ? "Сохранить" : "Создать дело"}
+            </button>
+          </div>
+        </form>
+      )}
+    </dialog>
+  );
 }
 
 export function Filing({ document, cases }) {
@@ -98,7 +219,60 @@ export function Filing({ document, cases }) {
   );
 }
 
-export function Inventory({ cases, caseId, documentId }) {
+function CaseAttachments({ item, cases, library }) {
+  const [documentId, setDocumentId] = useState("");
+  const picker = useRef(null);
+  const existing = new Set(item.documents.map(({ id }) => id));
+  const available = (library.data ?? []).filter(({ id }) => !existing.has(id));
+  const status = cases.attachments[item.id];
+
+  function attachDocument(event) {
+    event.preventDefault();
+    if (!documentId || existing.has(documentId)) return;
+    cases.attach(item.id, { documentIds: [documentId] });
+    setDocumentId("");
+  }
+
+  return (
+    <div className="case-attachments">
+      <form className="case-actions" onSubmit={attachDocument}>
+        <select aria-label="Документ из библиотеки" value={documentId} onChange={(event) => setDocumentId(event.target.value)}>
+          <option value="">Выберите документ из библиотеки</option>
+          {available.map((document) => <option key={document.id} value={document.id}>{document.title}</option>)}
+        </select>
+        <button type="submit" className="button secondary" disabled={!documentId || status?.pending}>Прикрепить</button>
+      </form>
+      <input ref={picker} type="file" accept=".pdf,application/pdf" multiple hidden onChange={(event) => {
+        cases.attach(item.id, { files: [...event.target.files] });
+        event.target.value = "";
+      }} />
+      <button type="button" className="button secondary" onClick={() => picker.current.click()} disabled={status?.pending}>
+        Загрузить PDF
+      </button>
+      {status?.pending && <p className="muted" role="status">Прикрепляю файлы…</p>}
+      {!!status?.added && <p className="success" role="status">Прикреплено: {status.added}.</p>}
+      {!!status?.errors?.length && <RequestError message={status.errors.join(" ")} />}
+    </div>
+  );
+}
+
+function CaseChat({ item, chats }) {
+  const [allowModel, setAllowModel] = useState(false);
+  return (
+    <section className="surface case-chat" aria-labelledby="case-chat-title">
+      <header className="case-chat-heading">
+        <h2 id="case-chat-title">Чат по делу</h2>
+        <label className="permission">
+          <input type="checkbox" checked={allowModel} onChange={(event) => setAllowModel(event.target.checked)} />
+          Разрешить отправку вопроса, инструкции дела и разрешённых выдержек в DeepSeek
+        </label>
+      </header>
+      <DocumentChat active caseItem={item} chats={chats} allowModel={allowModel} />
+    </section>
+  );
+}
+
+export function Inventory({ cases, caseId, documentId, library, chats, onEdit }) {
   const list = cases.data ?? [];
   const selected = list.find(({ id }) => id === caseId) ?? list[0];
   const hasDocuments = list.some((item) => item.documents.length > 0);
@@ -126,16 +300,29 @@ export function Inventory({ cases, caseId, documentId }) {
       {cases.data?.length === 0 && (
         <p className="empty surface" role="status">В номенклатуре пока нет доступных дел.</p>
       )}
-      {selected && !hasDocuments && (
-        <p className="empty surface" role="status">Подтвердите дело во вкладке «Дело» открытого документа, чтобы он появился в описи.</p>
-      )}
       {selected && (
-          <section className="surface inventory-sheet">
+        <>
+          <section className="surface inventory-sheet" data-case-drop
+            onDragOver={(event) => {
+              if (!acceptsCaseDrop(event.dataTransfer) || cases.attachments[selected.id]?.pending) return;
+              event.preventDefault();
+            }}
+            onDrop={(event) => {
+              if (!acceptsCaseDrop(event.dataTransfer)) return;
+              event.preventDefault();
+              cases.attach(selected.id, caseDropContents(event.dataTransfer));
+            }}>
             <header>
-              <span className="eyebrow">Дело {selected.index}</span>
-              <h2>{selected.title}</h2>
-              <p className="meta-label">Срок хранения · {selected.retention}</p>
+              <div>
+                <span className="eyebrow">Дело {selected.index}</span>
+                <h2>{selected.title}</h2>
+                <p className="meta-label">Срок хранения · {selected.retention}</p>
+              </div>
+              <button type="button" className="button secondary" onClick={() => onEdit({ id: selected.id })}>
+                Настройки дела
+              </button>
             </header>
+            <CaseAttachments key={selected.id} item={selected} cases={cases} library={library} />
             {selected.documents.length > 0 ? (
               <ul className="inventory-documents" aria-label="Подтверждённые документы">
                 {selected.documents.map((document) => {
@@ -156,8 +343,11 @@ export function Inventory({ cases, caseId, documentId }) {
                   );
                 })}
               </ul>
-            ) : <p className="muted">{hasDocuments ? "В этом деле пока нет подтверждённых документов." : "Нет подтверждённых документов."}</p>}
+            ) : <p className="muted">Перетащите PDF сюда или выберите документ из библиотеки.</p>}
           </section>
+          <CaseChat key={selected.id} chats={chats} item={{ ...selected, documents: selected.documents.map((document) =>
+            library.data?.find(({ id }) => id === document.id) ?? document) }} />
+        </>
       )}
     </section>
   );

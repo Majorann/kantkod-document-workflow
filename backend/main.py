@@ -15,8 +15,12 @@ from starlette.concurrency import run_in_threadpool
 from .checks.completeness import run_completeness
 from .core.archive import ArchiveSourceChanged, CHUNK_SIZE, build_archive
 from .core.document_relationships import Relationship, find_relationships
+from .core.document_chat import CaseChatRequest, ChatReply, ChatRequest, chat, chat_case
 from .core.document_search import SearchRequest, SearchResult, search
-from .core.filing import CaseAssignment, CaseInventory, assign, case_catalog, inventory
+from .core.filing import (
+    CaseAssignment, CaseCreate, CaseDefinition, CaseInventory, CaseSettings, DuplicateCaseIndex,
+    assign, assigned_case, case_catalog, case_settings, create_case, inventory, update_case,
+)
 from .core.library import Document, DocumentCard, LibraryEntry, read_library, uploads_path
 from .core.recognition_queue import RecognitionQueue, RecognitionSettings, RecognitionStatus
 from .core.rubrics import (
@@ -151,17 +155,20 @@ async def start_recognition(document_id: str) -> RecognitionStatus:
 
 
 @app.post("/api/v1/library", status_code=201)
-async def upload_document(request: Request, filename: str) -> DocumentCard:
+async def upload_document(request: Request, filename: str, case_id: str | None = None) -> DocumentCard:
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=415, detail="Выберите PDF-файл.")
     content_length = request.headers.get("content-length", "")
     if content_length.isascii() and content_length.isdecimal() and int(content_length) > MAX_PDF_BYTES:
         raise HTTPException(status_code=413, detail="Размер PDF превышает 100 МБ.")
+    case = await run_in_threadpool(case_for_assignment, case_id) if case_id is not None else None
     title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", filename[:-4])[:100].strip(" .")
     title = title or "Документ"
     upload_id = uuid4().hex
     directory = uploads_path()
     path = directory / f"{upload_id}_{title}.pdf"
+    entry = LibraryEntry(id=f"upload-{upload_id}", title=title, pdf=path)
+    document = Document(entry=entry, path=path, ocr=None)
     size = 0
     header = bytearray()
     temporary_path = None
@@ -180,14 +187,19 @@ async def upload_document(request: Request, filename: str) -> DocumentCard:
         if len(header) < 5:
             raise HTTPException(status_code=415, detail="Файл не распознан как PDF.")
         temporary_path.replace(path)
+        if case is not None:
+            try:
+                assign(document, case)
+            except OSError:
+                path.unlink(missing_ok=True)
+                raise HTTPException(status_code=503, detail="Не удалось прикрепить PDF к делу.") from None
     except OSError:
         raise HTTPException(status_code=503, detail="Не удалось сохранить PDF.") from None
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
-    entry = LibraryEntry(id=f"upload-{upload_id}", title=title, pdf=path)
     recognition.wake()
-    return Document(entry=entry, path=path, ocr=None).card()
+    return document.card()
 
 
 @app.get("/api/v1/library/rubrics")
@@ -238,6 +250,14 @@ def search_documents(request: SearchRequest) -> SearchResult:
     return search(library, request)
 
 
+@app.post("/api/v1/library/{document_id}/chat")
+def document_chat(document_id: str, request: ChatRequest) -> ChatReply:
+    document = library_or_error().get(document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Выбранный документ не найден.")
+    return chat(document, request)
+
+
 @app.get("/api/v1/library/{document_id}/relationships")
 def document_relationships(document_id: str) -> list[Relationship]:
     library = library_or_error()
@@ -250,13 +270,56 @@ def document_relationships(document_id: str) -> list[Relationship]:
 def cases_or_error(library: dict[str, Document]) -> list[CaseInventory]:
     try:
         return inventory(library)
-    except (OSError, ValueError):
+    except (OSError, ValueError, sqlite3.Error):
         raise HTTPException(status_code=503, detail="Не удалось загрузить номенклатуру или опись.") from None
 
 
 @app.get("/api/v1/library/cases")
 def list_cases() -> list[CaseInventory]:
     return cases_or_error(library_or_error())
+
+
+@app.post("/api/v1/library/cases", status_code=201)
+def add_case(request: CaseCreate) -> CaseInventory:
+    try:
+        return create_case(request)
+    except DuplicateCaseIndex:
+        raise HTTPException(status_code=409, detail="Дело с таким индексом уже есть.") from None
+    except (OSError, ValueError, sqlite3.Error):
+        raise HTTPException(status_code=503, detail="Не удалось создать дело.") from None
+
+
+@app.get("/api/v1/library/cases/{case_id}/settings")
+def get_case_settings(case_id: str) -> CaseSettings:
+    try:
+        return case_settings(case_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Дело не найдено.") from None
+    except (OSError, ValueError, sqlite3.Error):
+        raise HTTPException(status_code=503, detail="Не удалось загрузить настройки дела.") from None
+
+
+@app.put("/api/v1/library/cases/{case_id}/settings")
+def save_case_settings(case_id: str, request: CaseSettings) -> CaseSettings:
+    try:
+        return update_case(case_id, request)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Дело не найдено.") from None
+    except (OSError, ValueError, sqlite3.Error):
+        raise HTTPException(status_code=503, detail="Не удалось сохранить настройки дела.") from None
+
+
+@app.post("/api/v1/library/cases/{case_id}/chat")
+def case_chat(case_id: str, request: CaseChatRequest) -> ChatReply:
+    settings = get_case_settings(case_id)
+    try:
+        documents = {
+            doc_id: document for doc_id, document in library_or_error().items()
+            if assigned_case(document) == case_id
+        }
+    except (OSError, ValueError):
+        raise HTTPException(status_code=503, detail="Не удалось загрузить документы дела.") from None
+    return chat_case(documents, request, settings.instructions)
 
 
 @app.get("/api/v1/library/archive", response_class=StreamingResponse)
@@ -295,16 +358,24 @@ def export_archive() -> StreamingResponse:
     )
 
 
+def case_for_assignment(case_id: str) -> CaseDefinition:
+    try:
+        case = case_catalog().get(case_id)
+    except (OSError, ValueError, sqlite3.Error):
+        raise HTTPException(status_code=503, detail="Не удалось загрузить список дел.") from None
+    if not case:
+        raise HTTPException(status_code=404, detail="Дело не найдено в номенклатуре.")
+    return case
+
+
 @app.put("/api/v1/library/{document_id}/case")
 def file_document(document_id: str, assignment: CaseAssignment) -> CaseAssignment:
     document = library_or_error().get(document_id)
     if not document:
         raise HTTPException(status_code=404, detail="Документ не найден.")
+    case = case_for_assignment(assignment.case_id)
     try:
-        case = case_catalog().get(assignment.case_id)
-        if not case:
-            raise HTTPException(status_code=404, detail="Дело не найдено в номенклатуре.")
         assign(document, case)
-    except (OSError, ValueError):
+    except (OSError, ValueError, sqlite3.Error):
         raise HTTPException(status_code=503, detail="Не удалось сохранить назначение.") from None
     return assignment

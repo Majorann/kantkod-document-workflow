@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 
 export const libraryUrl = "/api/v1/library";
 
@@ -30,12 +30,24 @@ export function sendJson(path, method, body, signal) {
   });
 }
 
+export function uploadPdf(file, caseId) {
+  if (!/\.pdf$/i.test(file.name)) throw new Error("Выберите PDF-файл.");
+  const query = new URLSearchParams({ filename: file.name });
+  if (caseId) query.set("case_id", caseId);
+  return readJson(`${libraryUrl}?${query}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/pdf" },
+    body: file,
+  });
+}
+
 export function useResource(path) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    if (!path) return;
     const controller = new AbortController();
     readJson(path, { signal: controller.signal }).then((value) => {
       if (!controller.signal.aborted) setData(value);
@@ -53,72 +65,12 @@ export function useResource(path) {
   return { data, setData, error, retry };
 }
 
-export function useSearch(documentId = null) {
-  const [request, setRequest] = useState(null);
-  const controller = useRef(null);
-
-  useEffect(() => () => controller.current?.abort(), []);
-
-  function reset() {
-    controller.current?.abort();
-    setRequest(null);
-  }
-
-  async function search(question, allowModel) {
-    controller.current?.abort();
-    const next = new AbortController();
-    controller.current = next;
-    setRequest({ question, pending: true });
-
-    const bareNumber = /^\d[\p{L}\d/-]*$/u.test(question) && !/^\d{4}-\d{2}-\d{2}$/.test(question);
-    try {
-      const result = await sendJson(`${libraryUrl}/search`, "POST", {
-        question: !documentId && bareNumber ? `№ ${question}` : question,
-        document_id: documentId,
-        allow_model: allowModel,
-      }, next.signal);
-      if (!next.signal.aborted) setRequest({ question, result });
-    } catch (error) {
-      if (!next.signal.aborted) setRequest({ question, error: error.message });
-    }
-  }
-
-  return { request, reset, search };
-}
-
-export function SearchForm({ id, label, placeholder, action, pending, onSearch, onClear, compact = false }) {
-  const [question, setQuestion] = useState("");
-
-  function submit(event) {
-    event.preventDefault();
-    if (question.trim()) onSearch(question.trim());
-  }
-
-  return (
-    <form className="search-form" role="search" aria-label={label} onSubmit={submit} aria-busy={!!pending}>
-      {!compact && <label className="control-label" htmlFor={id}>{label}</label>}
-      <div className="input-row">
-        <input id={id} type="search" aria-label={compact ? label : undefined}
-          value={question} placeholder={placeholder} maxLength={400} required
-          onChange={(event) => {
-            const value = event.target.value;
-            setQuestion(value);
-            if (!value.trim()) onClear();
-          }} />
-        <button className={compact ? "button primary search-icon-button" : "button primary"}
-          type="submit" disabled={pending || !question.trim()}
-          aria-label={compact ? (pending ? "Ищу…" : action) : undefined}>
-          {compact ? (
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-              strokeLinecap="round" aria-hidden="true">
-              <circle cx="10.5" cy="10.5" r="5.5" />
-              <path d="m15 15 4 4" />
-            </svg>
-          ) : pending ? "Ищу…" : action}
-        </button>
-      </div>
-    </form>
-  );
+export function searchLibrary(question, allowModel) {
+  const bareNumber = question.length < 400 && /^\d[\p{L}\d/-]*$/u.test(question) && !/^\d{4}-\d{2}-\d{2}$/.test(question);
+  return sendJson(`${libraryUrl}/search`, "POST", {
+    question: bareNumber ? `№${question}` : question,
+    allow_model: allowModel,
+  });
 }
 
 export function DocumentDate({ date }) {
@@ -126,8 +78,14 @@ export function DocumentDate({ date }) {
   return <time dateTime={date}>{date.split("-").reverse().join(".")}</time>;
 }
 
-export function documentUrl(id) {
-  return `#/documents/${encodeURIComponent(id)}`;
+export function searchUrl(threadId, section = "search") {
+  const base = `#/${section}`;
+  return threadId ? `${base}/${encodeURIComponent(threadId)}` : base;
+}
+
+export function documentUrl(id, chatId) {
+  const base = `#/documents/${encodeURIComponent(id)}`;
+  return chatId ? `${base}/${encodeURIComponent(chatId)}` : base;
 }
 
 export function inventoryUrl(caseId, documentId) {

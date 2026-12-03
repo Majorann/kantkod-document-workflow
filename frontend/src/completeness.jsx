@@ -92,7 +92,7 @@ export function Completeness({ documents, readJson }) {
 
   return (
     <section id="completeness" aria-label="Проверка комплектности">
-      <h2>Проверка комплектности</h2>
+      <h1 tabIndex={-1}>Проверка комплектности</h1>
       <form className="surface card" onSubmit={submit}>
         <div className="actions">
           <label htmlFor="completeness-document">Документ для проверки</label>

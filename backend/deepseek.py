@@ -36,6 +36,9 @@ def request_json(
     instructions: str,
     approved_fragment_ids: frozenset[str] = frozenset(),
     question: Optional[str] = None,
+    previous_questions: tuple[str, ...] = (),
+    case_instructions: str = "",
+    max_tokens: int = 1024,
 ) -> ModelResponse:
     mode = os.getenv("DEEPSEEK_MODE", "mock")
     if mode == "mock":
@@ -57,6 +60,10 @@ def request_json(
     user_data: dict[str, Any] = {"fragments": [fragment.model_dump() for fragment in fragments]}
     if question is not None:
         user_data["question"] = question
+    if previous_questions:
+        user_data["previous_questions"] = previous_questions
+    if case_instructions:
+        user_data["case_instructions"] = case_instructions
     body = {
         "model": os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
         "messages": [
@@ -70,7 +77,8 @@ def request_json(
             },
         ],
         "response_format": {"type": "json_object"},
-        "max_tokens": 1024,
+        "thinking": {"type": "disabled"},
+        "max_tokens": max_tokens,
     }
     connection = HTTPSConnection("api.deepseek.com", timeout=20)
     try:

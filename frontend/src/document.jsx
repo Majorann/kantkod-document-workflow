@@ -1,14 +1,14 @@
 import React, { useEffect, useState } from "react";
 import { Filing } from "./cases.jsx";
+import { DocumentChat } from "./document-chat.jsx";
 import { DocumentStatus } from "./document-status.jsx";
 import {
-  Answer, DocumentDate, documentUrl, libraryUrl, pdfPage, PdfLink, RequestError, SearchForm,
-  SourceLink, useResource, useSearch,
+  DocumentDate, documentUrl, libraryUrl, pdfPage, PdfLink, RequestError, SourceLink, useResource,
 } from "./ui.jsx";
 
 const tabs = [
-  { id: "questions", label: "Вопросы" },
-  { id: "relationships", label: "Приложения и связи" },
+  { id: "chat", label: "Чат" },
+  { id: "relationships", label: "Связи", title: "Связи и приложения" },
   { id: "filing", label: "Дело" },
   { id: "rubrics", label: "Рубрики" },
 ];
@@ -30,33 +30,16 @@ function DocumentTabs({ active, onChange }) {
   }
 
   return (
-    <div className="tabs" role="tablist" aria-label="Работа с документом">
-      {tabs.map(({ id, label }, index) => (
+    <div className="work-tabs" role="tablist" aria-label="Работа с документом">
+      {tabs.map(({ id, label, title }, index) => (
         <button key={id} type="button" role="tab" id={`tab-${id}`} aria-controls={`panel-${id}`}
+          aria-label={title} title={title}
           aria-selected={active === id} tabIndex={active === id ? 0 : -1}
           onClick={() => onChange(id)} onKeyDown={(event) => move(event, index)}>
           {label}
         </button>
       ))}
     </div>
-  );
-}
-
-function Questions({ document, showPage, allowModel }) {
-  const { request, reset, search } = useSearch(document.id);
-  const label = document.number ? `По документу № ${document.number}` : "По открытому документу";
-
-  return (
-    <>
-      <SearchForm id="document-question" label={label} placeholder="Задайте вопрос по документу" action="Спросить"
-        pending={request?.pending} onSearch={(question) => search(question, allowModel)} onClear={reset} />
-      {request?.pending && <p className="muted feedback" role="status">Ищу подтверждение в документе…</p>}
-      {request?.error && <RequestError message={request.error} />}
-      {request?.result && <Answer result={request.result} showPage={showPage} />}
-      {!request && document.indexed_pages.length === 0 && (
-        <p className="muted feedback" role="status">Распознанный текст недоступен. Документ можно прочитать в оригинале.</p>
-      )}
-    </>
   );
 }
 
@@ -109,8 +92,8 @@ function Relationships({ document, showPage }) {
   );
 }
 
-export function DocumentWorkspace({ document, cases, allowModel, recognition, rubricControls }) {
-  const [tab, setTab] = useState("questions");
+export function DocumentWorkspace({ document, cases, recognition, rubricControls, chats, chatId }) {
+  const [tab, setTab] = useState("chat");
   const [openedSource, setOpenedSource] = useState(null);
   const [compact, setCompact] = useState(() => window.matchMedia(compactViewport).matches);
   const [startingRecognition, setStartingRecognition] = useState(false);
@@ -153,7 +136,6 @@ export function DocumentWorkspace({ document, cases, allowModel, recognition, ru
   return (
     <section>
       <header className="document-header">
-        <a className="back-link" href="#/"><span aria-hidden="true">←</span> В библиотеку</a>
         <div className="document-title-row">
           <h1 className="document-title" tabIndex={-1}>{document.title}</h1>
           <button type="button" className="button secondary" onClick={startRecognition}
@@ -191,20 +173,29 @@ export function DocumentWorkspace({ document, cases, allowModel, recognition, ru
           )}
         </section>
         <section className="surface work-panel" aria-label="Рабочая панель">
-          <DocumentTabs active={tab} onChange={setTab} />
-          <div className="tab-content" role="tabpanel" id="panel-questions" aria-labelledby="tab-questions"
-            hidden={tab !== "questions"}>
-            <Questions document={document} showPage={showPage} allowModel={allowModel} />
+          <div className="work-navigation">
+            <DocumentTabs active={tab} onChange={setTab} />
           </div>
-          <div className="tab-content" role="tabpanel" id="panel-relationships" aria-labelledby="tab-relationships"
+          <div className="work-chat" role="tabpanel" id="panel-chat" aria-labelledby="tab-chat" hidden={tab !== "chat"}
+            tabIndex={document.indexed_pages.length ? undefined : 0}>
+            {document.indexed_pages.length ? (
+              <DocumentChat key={chatId} chatId={chatId} active={tab === "chat"} document={document}
+                chats={chats} showPage={showPage} openTab={(target) => {
+                setTab(target);
+                window.document.getElementById(`tab-${target}`)?.focus();
+              }} />
+            ) : <p className="chat-unavailable" role="status">Чтобы задать вопрос по документу, нажмите «Распознать».</p>}
+          </div>
+          <div className="tab-content" role="tabpanel" id="panel-relationships" aria-labelledby="tab-relationships" tabIndex={0}
             hidden={tab !== "relationships"}>
+            <h2 className="work-section-title">Приложения и связи</h2>
             {tab === "relationships" && <Relationships document={document} showPage={showPage} />}
           </div>
-          <div className="tab-content" role="tabpanel" id="panel-filing" aria-labelledby="tab-filing"
+          <div className="tab-content" role="tabpanel" id="panel-filing" aria-labelledby="tab-filing" tabIndex={0}
             hidden={tab !== "filing"}>
             <Filing document={document} cases={cases} />
           </div>
-          <div className="tab-content" role="tabpanel" id="panel-rubrics" aria-labelledby="tab-rubrics"
+          <div className="tab-content" role="tabpanel" id="panel-rubrics" aria-labelledby="tab-rubrics" tabIndex={0}
             hidden={tab !== "rubrics"}>
             {rubricControls}
           </div>
