@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, ValidationError
 from .. import deepseek
 from .library import Document, DocumentCard
 from .ocr import Fragment
+from .semantic_embeddings import build_index, similarity_scores
 
 
 NUMBER = re.compile(r"(?:№\s*|\bномер\s+|\b(?:приказ|постановление|письмо)\s+)(\d[\w/\-]*)", re.I)
@@ -42,6 +43,8 @@ STOP = set(
     "или для над при был была есть про него ней где нужно найди найти открой покажи сказано номер от "
     "приказ постановление письмо письме вопрос сколько".split()
 )
+MIN_SEMANTIC_SIMILARITY = 0.82
+KEYWORD_BOOST = 0.06
 
 
 class SearchRequest(BaseModel):
@@ -105,24 +108,45 @@ def make_excerpt(document: Document, page: int, fragments: list[Fragment]) -> Ex
     )
 
 
+def search_windows(documents: list[Document]):
+    for document in documents:
+        if not document.ocr:
+            continue
+        windows = []
+        texts = []
+        for page in document.ocr.pages:
+            for index in range(len(page.fragments)):
+                window = page.fragments[index:index + 3]
+                text = " ".join(fragment.text for fragment in window)
+                if text.strip():
+                    windows.append((page.number, window))
+                    texts.append(text)
+        if windows:
+            yield document, windows, tuple(texts)
+
+
 def retrieve(documents: list[Document], question: str) -> list[Excerpt]:
     terms = keywords(question)
     if not terms:
         return []
+    candidates = list(search_windows(documents))
+    if not candidates:
+        return []
+
+    similarities = similarity_scores(question, [texts for _, _, texts in candidates])
     ranked = []
-    for document in documents:
-        if not document.ocr:
-            continue
-        for page in document.ocr.pages:
-            best_score = 0
-            best = None
-            for index in range(len(page.fragments)):
-                window = page.fragments[index:index + 3]
-                matched = terms & keywords(" ".join(fragment.text for fragment in window))
-                if len(matched) > best_score:
-                    best, best_score = window, len(matched)
-            if best:
-                ranked.append((best_score, make_excerpt(document, page.number, best)))
+    for document_index, (document, windows, texts) in enumerate(candidates):
+        best_by_page = {}
+        for index, ((page, window), text) in enumerate(zip(windows, texts)):
+            matched = len(terms & keywords(text))
+            score = float(matched)
+            if similarities is not None:
+                similarity = similarities[document_index][index]
+                semantic_score = max(0.0, similarity - MIN_SEMANTIC_SIMILARITY)
+                score = semantic_score + KEYWORD_BOOST * matched / len(terms)
+            if score > best_by_page.get(page, (0, None))[0]:
+                best_by_page[page] = (score, window)
+        ranked.extend((score, make_excerpt(document, page, window)) for page, (score, window) in best_by_page.items())
     ranked.sort(key=lambda hit: hit[0], reverse=True)
     return [excerpt for _, excerpt in ranked[:6]]
 
@@ -258,3 +282,18 @@ def search(library: dict[str, Document], request: SearchRequest) -> SearchResult
     return SearchResult(
         status="excerpts", message=message, documents=[library[document_id].card() for document_id in ids], evidence=excerpts,
     )
+
+
+if __name__ == "__main__":
+    from argparse import ArgumentParser
+
+    from .library import get_library
+
+    parser = ArgumentParser(description="Подготовка семантического индекса локальной библиотеки.")
+    parser.add_argument("--index", action="store_true", required=True, help="Сохранить векторы OCR в local/semantic-index.")
+    parser.parse_args()
+    try:
+        count = build_index(texts for _, _, texts in search_windows(list(get_library().values())))
+    except Exception as error:
+        parser.exit(1, f"Не удалось построить индекс: {type(error).__name__}. Проверьте модель, зависимости и библиотеку.\n")
+    print(f"Готов семантический индекс для документов с OCR: {count}.")

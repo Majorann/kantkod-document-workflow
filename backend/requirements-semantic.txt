@@ -1,0 +1,4 @@
+-r requirements.txt
+numpy>=1.26.4,<3
+onnxruntime>=1.19.2,<2
+tokenizers>=0.21.4,<0.23
