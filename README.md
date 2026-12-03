@@ -24,6 +24,7 @@ npm run dev
 
 ## Данные и работа команды
 
+- [Функции и ограничения MVP](docs/mvp-status.md)
 - [Описание корпуса](docs/data.md)
 - [Контракт API](docs/contract.md)
 - [Общие правила для агентов](AGENTS.md)

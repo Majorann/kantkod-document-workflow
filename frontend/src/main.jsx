@@ -93,6 +93,7 @@ function Filing({ documentId, onChoose }) {
   }, []);
 
   const current = cases.find((item) => item.documents.some((document) => document.id === documentId));
+  const confirmedCases = cases.filter((item) => item.documents.length);
 
   async function confirm(event) {
     event.preventDefault();
@@ -133,7 +134,10 @@ function Filing({ documentId, onChoose }) {
       )}
       {notice && <p role="status">{notice}</p>}
       {cases.length > 0 && <h3>Черновик описи</h3>}
-      {cases.filter((item) => item.documents.length).map((item) => (
+      {confirmedCases.length > 0 && (
+        <p><a href={`${libraryUrl}/archive`} download>Скачать электронный архив (ZIP)</a></p>
+      )}
+      {confirmedCases.map((item) => (
         <article className="card" key={item.id}>
           <h3>{item.index} · {item.title}</h3>
           <p>Срок хранения · {item.retention}</p>

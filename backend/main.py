@@ -1,11 +1,14 @@
 import asyncio
 from pathlib import Path
+from tempfile import TemporaryFile
 from typing import Union
 from uuid import uuid4
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from starlette.background import BackgroundTask
 
+from .core.archive import ArchiveSourceChanged, CHUNK_SIZE, build_archive
 from .core.document_relationships import Relationship, find_relationships
 from .core.document_search import SearchRequest, SearchResult, search
 from .core.filing import CaseAssignment, CaseInventory, assign, case_catalog, inventory
@@ -106,12 +109,52 @@ def document_relationships(document_id: str) -> list[Relationship]:
     return find_relationships(library, document)
 
 
-@app.get("/api/v1/library/cases")
-def list_cases() -> list[CaseInventory]:
+def cases_or_error(library: dict[str, Document]) -> list[CaseInventory]:
     try:
-        return inventory(library_or_error())
+        return inventory(library)
     except (OSError, ValueError):
         raise HTTPException(status_code=503, detail="Не удалось загрузить номенклатуру или опись.") from None
+
+
+@app.get("/api/v1/library/cases")
+def list_cases() -> list[CaseInventory]:
+    return cases_or_error(library_or_error())
+
+
+@app.get("/api/v1/library/archive", response_class=StreamingResponse)
+def export_archive() -> StreamingResponse:
+    library = library_or_error()
+    cases = cases_or_error(library)
+    if not any(case.documents for case in cases):
+        raise HTTPException(status_code=409, detail="Для архива нужны документы с подтверждённым делом.")
+
+    try:
+        output = TemporaryFile(mode="w+b")
+    except OSError:
+        raise HTTPException(status_code=503, detail="Не удалось подготовить временный файл архива.") from None
+    try:
+        build_archive(output, cases, library)
+        size = output.tell()
+        output.seek(0)
+    except ArchiveSourceChanged as error:
+        output.close()
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    except OSError:
+        output.close()
+        raise HTTPException(status_code=503, detail="Не удалось прочитать PDF или записать архив.") from None
+    except BaseException:
+        output.close()
+        raise
+
+    return StreamingResponse(
+        iter(lambda: output.read(CHUNK_SIZE), b""),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="electronic-archive.zip"',
+            "Content-Length": str(size),
+        },
+        background=BackgroundTask(output.close),
+    )
 
 
 @app.put("/api/v1/library/{document_id}/case")
