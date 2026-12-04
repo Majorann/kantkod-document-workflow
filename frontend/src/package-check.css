@@ -19,6 +19,14 @@
 .package-check h2 { font: 600 var(--answer) var(--font); }
 .package-check h3 { margin: 0; font: 600 var(--body) var(--font); }
 
+.package-options { display: grid; gap: var(--space-2); }
+.package-scenarios, .package-check-list { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.package-scenarios .button { min-block-size: 2rem; padding: 0.25rem 0.65rem; }
+.package-scenarios .button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.package-check-list { margin: 0; padding: 0; list-style: none; }
+.package-check-list li + li { border-inline-start: 1px solid var(--line); padding-inline-start: var(--space-2); }
+.package-check-list label { display: inline-flex; align-items: center; gap: var(--space-2); min-block-size: 2rem; }
+
 .package-upload, .package-result {
   display: grid;
   gap: var(--space-3);
@@ -70,6 +78,7 @@
 }
 
 .package-relationship-content { display: grid; gap: var(--space-3); margin-block-start: var(--space-2); }
+.package-skipped-pages { margin-block-start: var(--space-2); }
 
 @media (max-width: 40rem) {
   .package-check select { font-size: 1rem; }

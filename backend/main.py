@@ -18,6 +18,7 @@ from .checks.completeness import analyze_completeness
 from .checks.package_deadline import PackageCheck, PackageCheckRequest, compare_package_deadlines, package_readiness
 from .checks.package_report import PackageReport, PackageReportRequest, build_package_report
 from .checks.package_semantic import add_semantic_stage, model_auto_enabled
+from .checks.package_spelling import SpellingReport, SpellingRequest, check_package_spelling
 from .core.analysis_history import (
     ReviewVersion, current_results, has_document_result, result_by_id, review_version, save_result,
 )
@@ -213,6 +214,15 @@ def package_report(request: PackageReportRequest) -> PackageReport:
     elif request.automatic_model and report.model_auto_enabled:
         add_semantic_stage(report, version=request.report_version)
     return report
+
+
+@app.post("/api/v1/package-spelling")
+def package_spelling(request: SpellingRequest) -> SpellingReport:
+    library = library_or_error()
+    ids = list(dict.fromkeys(request.document_ids))
+    if any(document_id not in library for document_id in ids):
+        raise HTTPException(status_code=404, detail="Один из PDF комплекта недоступен.")
+    return check_package_spelling([library[document_id] for document_id in ids])
 
 
 @app.get("/api/v1/library")

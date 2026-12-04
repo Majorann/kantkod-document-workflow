@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { DocumentStatus } from "./document-status.jsx";
+import { PackageSpelling } from "./package-spelling.jsx";
 import {
-  DocumentDate, libraryUrl, pdfLabel, pdfPage, PdfLink, RequestError, sendJson, uploadPdf, useResource,
+  DocumentDate, pdfLabel, pdfPage, PdfLink, RequestError, sendJson, uploadPdf,
 } from "./ui.jsx";
 import "./package-check.css";
 
@@ -307,6 +308,7 @@ function PackageReport({ report, sending }) {
 
 export function PackageCheck({ library, recognition }) {
   const [files, setFiles] = useState([]);
+  const [spellingEnabled, setSpellingEnabled] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadErrors, setUploadErrors] = useState([]);
   const [report, setReport] = useState(null);
@@ -474,6 +476,23 @@ export function PackageCheck({ library, recognition }) {
         <p className="muted">Загрузите PDF. Программа распознает документы, найдёт связи и соберёт отчёт по комплекту.</p>
         <a className="text-link" href="#/library">Открыть библиотеку</a>
       </header>
+      <div className="package-options">
+        <div className="package-scenarios" role="group" aria-label="Сценарии проверки">
+          <button type="button" className="button secondary" aria-pressed={!spellingEnabled}
+            onClick={() => setSpellingEnabled(false)}>Комплект</button>
+          <button type="button" className="button secondary" aria-pressed={spellingEnabled}
+            onClick={() => setSpellingEnabled(true)}>Комплект + орфография</button>
+        </div>
+        <ul className="package-check-list" aria-label="Проверки">
+          <li>Комплектность</li>
+          <li>
+            <label>
+              <input type="checkbox" checked={spellingEnabled} onChange={(event) => setSpellingEnabled(event.target.checked)} />
+              Орфография
+            </label>
+          </li>
+        </ul>
+      </div>
       <input ref={picker} type="file" accept=".pdf,application/pdf" multiple hidden onChange={(event) => {
         const incoming = [...event.currentTarget.files];
         event.currentTarget.value = "";
@@ -526,6 +545,7 @@ export function PackageCheck({ library, recognition }) {
           {visibleReport && (
             <PackageReport report={visibleReport} sending={sending} />
           )}
+          <PackageSpelling enabled={spellingEnabled} documentIds={documentIds} documents={documents} />
           {documents.length >= 2 && (
             <div hidden={!visibleReport}>
               <DeadlineCheck documents={documents}

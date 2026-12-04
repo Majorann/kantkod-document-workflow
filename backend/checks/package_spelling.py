@@ -1,0 +1,237 @@
+import re
+from contextlib import closing
+from ctypes import c_uint
+from functools import lru_cache
+from threading import Lock
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from ..core.library import Document
+
+
+PAGE_STATE = Literal["ocr_only", "scan", "no_text", "unreadable"]
+RUSSIAN_WORD = re.compile(
+    r"(?<![\w\u0300-\u036f№@/\\.\-‐‑–—\u00ad])"
+    r"[а-яё]{4,32}"
+    r"(?![\w\u0300-\u036f@/\\\-‐‑–—\u00ad]|\.\w)"
+)
+IDENTIFIER_OR_DATE = re.compile(r"(?:№|\b[0-9]+[.)]?)\s*$")
+
+# PDFium calls must be serialized, including the closing of its handles.
+PDFIUM_LOCK = Lock()
+
+
+class SpellingRequest(BaseModel):
+    document_ids: list[str] = Field(min_length=1)
+
+
+class SpellingFinding(BaseModel):
+    original: str
+    suggestion: str
+    quote: str
+    page: int
+    pdf_url: str
+
+
+class SkippedPage(BaseModel):
+    page: int
+    state: PAGE_STATE
+
+
+class FileSpelling(BaseModel):
+    document_id: str
+    filename: str
+    pdf_url: str
+    total_pages: int | None = None
+    checked_pages: int = 0
+    skipped_pages: list[SkippedPage] = Field(default_factory=list)
+    findings: list[SpellingFinding] = Field(default_factory=list)
+    error: str | None = None
+
+
+class SpellingReport(BaseModel):
+    state: Literal["checked", "partial", "unavailable"]
+    documents: list[FileSpelling]
+    error: str | None = None
+
+
+@lru_cache(maxsize=1)
+def russian_dictionary():
+    from spellchecker import SpellChecker
+
+    return SpellChecker(language="ru", distance=1)
+
+
+def spelling_candidates(line: str):
+    for word in RUSSIAN_WORD.finditer(line):
+        prefix = line[:word.start()]
+        if IDENTIFIER_OR_DATE.search(prefix):
+            continue
+        yield word
+
+
+def page_findings(lines, number, pdf_url, suggest):
+    checked = False
+    findings = {}
+    for line in lines:
+        for word in spelling_candidates(line):
+            checked = True
+            original = word[0]
+            if original in findings or not (suggestion := suggest(original)):
+                continue
+            left = max(0, word.start() - 48)
+            right = min(len(line), word.end() + 48)
+            quote = ("…" if left else "") + line[left:right].strip() + ("…" if right < len(line) else "")
+            findings[original] = SpellingFinding(
+                original=original, suggestion=suggestion, quote=quote, page=number, pdf_url=f"{pdf_url}#page={number}",
+            )
+    return checked, list(findings.values())
+
+
+def intersection_area(first, second):
+    left, bottom, right, top = first
+    other_left, other_bottom, other_right, other_top = second
+    return max(0, min(right, other_right) - max(left, other_left)) * max(0, min(top, other_top) - max(bottom, other_bottom))
+
+
+def image_bounds(image):
+    points = image.get_quad_points()
+    container = image.container
+    while container is not None:
+        matrix = container.get_matrix()
+        points = [matrix.on_point(*point) for point in points]
+        container = container.container
+    xs, ys = zip(*points)
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def native_lines(page, raw):
+    bounds = page.get_bbox()
+    images = [image_bounds(image) for image in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE])]
+    # A scan can use a painted OCR overlay. A large raster makes its provenance uncertain.
+    scan = sum(intersection_area(image, bounds) for image in images) > intersection_area(bounds, bounds) / 2
+    lines = []
+    hidden_text = False
+    unreliable_text = False
+    with closing(page.get_textpage()) as text:
+        line = []
+        colors = [c_uint() for _ in range(4)]
+        for index in range(text.count_chars()):
+            codepoint = raw.FPDFText_GetUnicode(text, index)
+            character = chr(codepoint) if 0 < codepoint <= 0x10FFFF else "\ufffd"
+            if character in "\r\n":
+                lines.append("".join(line))
+                line.clear()
+                continue
+            if character.isspace():
+                line.append(" ")
+                continue
+            obj = raw.FPDFText_GetTextObject(text, index)
+            mode = raw.FPDFTextObj_GetTextRenderMode(obj) if obj else raw.FPDF_TEXTRENDERMODE_UNKNOWN
+            has_color = raw.FPDFText_GetFillColor(text, index, *colors)
+            char_bounds = text.get_charbox(index) if obj else None
+            if mode in (raw.FPDF_TEXTRENDERMODE_INVISIBLE, raw.FPDF_TEXTRENDERMODE_CLIP) or (has_color and not colors[3].value):
+                hidden_text = True
+            elif scan or (char_bounds and any(intersection_area(char_bounds, image) > 0 for image in images)):
+                # Embedded text over a raster may be recognition output, even when painted.
+                unreliable_text = True
+            elif (
+                mode in (raw.FPDF_TEXTRENDERMODE_FILL, raw.FPDF_TEXTRENDERMODE_FILL_STROKE)
+                and has_color and raw.FPDFText_HasUnicodeMapError(text, index) == 0
+                and character.isprintable() and character != "\ufffd"
+                and char_bounds and intersection_area(char_bounds, bounds) > 0
+            ):
+                line.append(character)
+                continue
+            else:
+                unreliable_text = True
+            line.append("\ufffd")
+        lines.append("".join(line))
+    # Discard fragments around a glyph whose source cannot be established.
+    clean = []
+    continuation = False
+    for line in lines:
+        normalized = " ".join(line.split())
+        if not normalized:
+            continue
+        if not continuation and "\ufffd" not in normalized:
+            clean.append(normalized)
+        continuation = normalized.endswith(("-", "‐", "‑", "\u00ad"))
+    return clean, hidden_text, scan, unreliable_text
+
+
+def check_file(document, pdfium, suggest):
+    card = document.card()
+    filename = document.path.name
+    if card.id.startswith("upload-"):
+        filename = filename.removeprefix(card.id.removeprefix("upload-") + "_")
+    result = FileSpelling(document_id=card.id, filename=filename, pdf_url=card.pdf_url)
+    indexed = set(card.indexed_pages)
+    pdf_errors = (OSError, ValueError, pdfium.PdfiumError)
+    try:
+        before = document.path.stat()
+        with closing(pdfium.PdfDocument(document.path)) as pdf:
+            result.total_pages = len(pdf)
+            for index in range(len(pdf)):
+                number = index + 1
+                try:
+                    with closing(pdf[index]) as page:
+                        lines, hidden, scan, unreliable = native_lines(page, pdfium.raw)
+                    checked, findings = page_findings(lines, number, card.pdf_url, suggest)
+                except pdf_errors:
+                    result.skipped_pages.append(SkippedPage(page=number, state="unreadable"))
+                    continue
+                if checked:
+                    result.checked_pages += 1
+                    result.findings.extend(findings)
+                else:
+                    if hidden or (not lines and number in indexed):
+                        state = "ocr_only"
+                    elif scan:
+                        state = "scan"
+                    else:
+                        state = "unreadable" if unreliable else "no_text"
+                    result.skipped_pages.append(SkippedPage(page=number, state=state))
+        after = document.path.stat()
+    except pdf_errors:
+        return FileSpelling(
+            document_id=card.id, filename=filename, pdf_url=card.pdf_url,
+            error="Не удалось открыть или прочитать PDF.",
+        )
+    if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
+        return FileSpelling(
+            document_id=card.id, filename=filename, pdf_url=card.pdf_url,
+            error="PDF изменился во время проверки. Запустите проверку повторно.",
+        )
+    return result
+
+
+def check_package_spelling(documents: list[Document]) -> SpellingReport:
+    try:
+        import pypdfium2 as pdfium
+
+        dictionary = russian_dictionary()
+    except (ImportError, OSError, ValueError):
+        return SpellingReport(
+            state="unavailable", documents=[],
+            error="Локальный словарь или модуль чтения PDF недоступен. Проверьте установку зависимостей.",
+        )
+
+    @lru_cache(maxsize=4096)
+    def suggest(word):
+        if word in dictionary:
+            return None
+        candidates = dictionary.candidates(word)
+        if candidates and len(candidates) == 1:
+            candidate = next(iter(candidates))
+            if dictionary[candidate] >= 10:
+                return candidate
+        return None
+
+    with PDFIUM_LOCK:
+        files = [check_file(document, pdfium, suggest) for document in documents]
+    if not any(file.checked_pages for file in files):
+        return SpellingReport(state="unavailable", documents=files)
+    partial = any(file.error or file.skipped_pages for file in files)
+    return SpellingReport(state="partial" if partial else "checked", documents=files)

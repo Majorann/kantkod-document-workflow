@@ -1,4 +1,6 @@
 fastapi==0.128.8
 pydantic==2.13.5
+pypdfium2==5.15.2
+pyspellchecker==0.9.1
 python-dotenv==1.2.1
 uvicorn==0.39.0
