@@ -249,6 +249,48 @@ class ScenarioApiTest(unittest.TestCase):
             payload = transport.call_args.args[0]
             self.assertEqual([fragment["fragment_id"] for fragment in payload["fragments"]], [source["id"]])
 
+    def test_lookup_number_uses_requisites_on_first_page(self):
+        self.pdf("heading-number", [
+            ["Учебное ведомство", "ПОСТАНОВЛЕНИЕ", "от C4 октября 2021 г. N2 655"],
+            ["См. постановление № 655"],
+        ])
+        self.pdf("reference-only", [
+            ["Справка", "См. постановление № 655"],
+            ["ПРИЛОЖЕНИЕ", "См. постановление № 655"],
+        ])
+        for entry in self.entries:
+            entry["number"] = "655"
+        self.manifest.write_text(json.dumps(self.entries, ensure_ascii=False), encoding="utf-8")
+        get_library.cache_clear()
+        result = self.result(scenario_id="search", document_ids=["heading-number", "reference-only"], query="№655")
+        self.assertEqual([row["status"] for row in result["findings"]], ["confirmed", "needs_review"])
+        source, = result["sources"]
+        self.assertEqual(source["location"]["page"], 1)
+        self.assertIn("N2 655", source["quote"])
+        self.assertTrue(source["original_url"].endswith("#page=1"))
+
+    def test_task_summary_outputs_table_and_checks_deadlines_against_quote(self):
+        card = self.upload("synthetic.docx", word("Отдел А обязан направить уведомление в течение 15 рабочих дней."))
+        args = dict(scenario_id="summary", document_ids=[card["id"]], query="Таблица поручений. Выдели сроки")
+        local = self.result(**args)
+        source = next(source for source in local["sources"] if "15 рабочих дней" in source["quote"])
+        task = {"task": "направить уведомление", "owner": "Отдел А", "deadline": "15 рабочих дней",
+                "fragment_id": source["id"], "quote": source["quote"]}
+        env = {"DEEPSEEK_MODE": "live", "DEEPSEEK_DATA_TRANSFER_APPROVED": "true", "DEEPSEEK_API_KEY": "synthetic"}
+        permission = {"allow_model": True, "excerpt_ids": [source["id"]]}
+        with patch.dict(os.environ, env), patch("backend.deepseek._request") as transport:
+            transport.return_value = deepseek.ModelResponse(mock=False, data={
+                "rows": [task, {**task, "deadline": "5 рабочих дней"}, {**task, "deadline": "рабочих дней"}],
+            })
+            result = self.result(**args, permissions=permission)
+        table, = [row for row in result["findings"] if row["code"] == "ai_task_table"]
+        self.assertIn("| направить уведомление | Отдел А | 15 рабочих дней |", table["detail"])
+        self.assertIn(source["original_url"], table["detail"])
+        self.assertIn(table["detail"], result["markdown"])
+        self.assertEqual(transport.call_args.args[0]["fragments"][0]["fragment_id"], source["id"])
+        rejected = [row for row in result["findings"] if row["code"] == "task_deadline_unverified"]
+        self.assertEqual([row["status"] for row in rejected], ["needs_review", "needs_review"])
+
     def test_summary_focus_and_model_answer_with_sources(self):
         card = self.upload("Порядок.docx", word(
             "Ответственный исполнитель обязан подготовить ответ в течение 15 календарных дней."
@@ -330,6 +372,7 @@ class ScenarioApiTest(unittest.TestCase):
         spelling = self.result(scenario_id="spelling", document_ids=["act703"])
         self.assertEqual(spelling["coverage"][0]["documents"][0]["skipped_pages"][0]["page"], 1)
         self.assertEqual(spelling["operations"][0]["state"], "unavailable")
+        self.assertIn("Проверено 0 из 1 стр.", spelling["operations"][0]["summary"])
         self.assertFalse(any(row["original_word"] for row in spelling["findings"]))
         self.assertEqual(self.client.get("/api/v1/library/act703/pdf").status_code, 200)
         legacy = self.client.post("/api/v1/package-report", json={"document_ids": ["act703", "act432"]})
@@ -405,6 +448,40 @@ class ScenarioApiTest(unittest.TestCase):
             stale = self.result(**args, permissions=self.full_permissions(card))
             self.assertEqual(stale["ai"][0]["state"], "declined")
             transport.assert_not_called()
+
+    def test_unverified_observation_does_not_discard_cross_block_facts(self):
+        lines = [f"Строка справки {index}." for index in range(40)]
+        self.pdf("synthetic-conflict", [
+            ["Срок ответа — 15 рабочих дней.", *lines[:20]],
+            [*lines[20:], "Срок ответа — 45 рабочих дней."],
+        ])
+        card = self.json("GET", "/documents/synthetic-conflict")
+
+        def provider(data, instructions, max_tokens):
+            fragments = data["fragments"]
+            if fragments[0]["fragment_id"].startswith("fact-"):
+                quotes = [{"fragment_id": row["fragment_id"], "quote": json.loads(row["text"])["quote"]}
+                          for row in fragments]
+                return deepseek.ModelResponse(mock=False, data={"findings": [{
+                    "category": "dates_deadlines", "description": "Сроки различаются.", "citations": quotes,
+                }]})
+            evidence = next(row for row in fragments if "рабочих дней." in row["text"])
+            quote = {"fragment_id": evidence["fragment_id"], "quote": evidence["text"]}
+            return deepseek.ModelResponse(mock=False, data={
+                "findings": [{"category": "dates_deadlines", "description": "Одиночный срок.", "citations": [quote]}],
+                "facts": [{"kind": "deadline", "key": "Срок ответа", "citation": quote}],
+            })
+
+        env = {"DEEPSEEK_MODE": "live", "DEEPSEEK_DATA_TRANSFER_APPROVED": "true", "DEEPSEEK_API_KEY": "synthetic"}
+        with patch.dict(os.environ, env), patch("backend.deepseek._request", side_effect=provider):
+            result = self.result(scenario_id="full_ai", document_ids=[card["id"]],
+                                 permissions=self.full_permissions(card))
+        coverage, = result["coverage"]
+        self.assertEqual((coverage["blocks_processed"], coverage["cross_check"]), (2, "completed"))
+        self.assertEqual(result["ai"][0]["state"], "partial")
+        self.assertTrue(any(row["code"] == "block_rows_unverified" for row in result["findings"]))
+        finding, = [row for row in result["findings"] if row["status"] == "potential"]
+        self.assertEqual(len(finding["source_ids"]), 2)
 
     def test_cancellation_keeps_completed_block(self):
         self.pdf("long", [[f"Положение {n}." for n in range(90)]])
