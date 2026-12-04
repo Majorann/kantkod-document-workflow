@@ -111,7 +111,7 @@ function App() {
           </section>
         )}
         {inventory && <Inventory cases={cases} caseId={page.id} documentId={page.documentId}
-          library={library} chats={chats} onEdit={setCaseEditor} />}
+          library={library} recognition={recognition} chats={chats} onEdit={setCaseEditor} />}
         {checking && <Completeness documents={library.data ?? []} readJson={readJson} allowModel={allowModel} />}
       </main>
       {caseEditor && <CaseEditor editor={caseEditor} cases={cases} onClose={() => setCaseEditor(null)} onSaved={onCaseSaved} />}

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { DocumentChat } from "./document-chat.jsx";
+import { DocumentStatus, documentTextCoverage } from "./document-status.jsx";
 import {
   DocumentDate, documentUrl, inventoryUrl, libraryUrl, PdfLink, RequestError, sendJson, uploadPdf, useResource,
 } from "./ui.jsx";
@@ -271,6 +272,8 @@ function CaseAttachments({ item, cases, library }) {
 
 function CaseChat({ item, chats }) {
   const [allowModel, setAllowModel] = useState(false);
+  const total = item.documents.length;
+  const available = item.documents.filter(({ indexed_pages }) => indexed_pages.length > 0).length;
   return (
     <section className="surface case-chat" aria-labelledby="case-chat-title">
       <header className="case-chat-heading">
@@ -280,14 +283,24 @@ function CaseChat({ item, chats }) {
           Разрешить отправку вопроса, инструкции дела и разрешённых выдержек в DeepSeek
         </label>
       </header>
+      <div className="case-search-coverage muted" role="status">
+        <p>Для поиска доступны {available} из {total} документов</p>
+        {available === 0 ? (
+          <p>Нажмите «Распознать» у PDF в описи, чтобы начать поиск.</p>
+        ) : available < total && (
+          <p>Чат ищет только по готовым файлам, в которых доступен текст.</p>
+        )}
+      </div>
       <DocumentChat active caseItem={item} chats={chats} allowModel={allowModel} />
     </section>
   );
 }
 
-export function Inventory({ cases, caseId, documentId, library, chats, onEdit }) {
+export function Inventory({ cases, caseId, documentId, library, recognition, chats, onEdit }) {
   const list = cases.data ?? [];
   const selected = list.find(({ id }) => id === caseId) ?? list[0];
+  const libraryDocuments = new Map(library.data?.map((document) => [document.id, document]));
+  const documents = (selected?.documents ?? []).map((document) => libraryDocuments.get(document.id) ?? document);
   const hasDocuments = list.some((item) => item.documents.length > 0);
   const highlighted = useRef(null);
 
@@ -336,30 +349,49 @@ export function Inventory({ cases, caseId, documentId, library, chats, onEdit })
               </button>
             </header>
             <CaseAttachments key={selected.id} item={selected} cases={cases} library={library} />
-            {selected.documents.length > 0 ? (
+            {documents.length > 0 ? (
               <ul className="inventory-documents" aria-label="Подтверждённые документы">
-                {selected.documents.map((document) => {
+                {documents.map((document) => {
                   const isHighlighted = document.id === documentId;
+                  const { active, queued, pending, error } = recognition.forDocument(document.id);
+                  const busy = active || queued || pending;
+                  const status = active ? "Распознаётся" : queued || pending ? "В очереди"
+                    : error ? "Не удалось распознать" : null;
+                  const coverage = status ? "" : documentTextCoverage(document);
                   return (
                     <li key={document.id} className={isHighlighted ? "highlighted" : undefined}
                       ref={isHighlighted ? highlighted : null} tabIndex={isHighlighted ? -1 : undefined}
                       aria-current={isHighlighted ? "true" : undefined}>
-                      <div>
-                        <a className="document-link" href={documentUrl(document.id)}>{document.title}</a>
-                        <div className="metadata">
-                          {document.number && <span>№ {document.number}</span>}
-                          {document.date && <DocumentDate date={document.date} />}
+                      <div className="inventory-document-info">
+                        <div className="inventory-document-heading">
+                          <a className="document-link" href={documentUrl(document.id)}>{document.title}</a>
+                          <span className="meta-label" role="status">
+                            {status ?? <DocumentStatus document={document} inventory />}
+                          </span>
                         </div>
+                        {(document.number || document.date || coverage) && (
+                          <div className="metadata">
+                            {document.number && <span>№ {document.number}</span>}
+                            {document.date && <DocumentDate date={document.date} />}
+                            {coverage && <span>{coverage}</span>}
+                          </div>
+                        )}
+                        {error && !busy && <p className="request-error" role="alert">{error}</p>}
                       </div>
-                      <PdfLink className="text-link" href={document.pdf_url}>Открыть PDF</PdfLink>
+                      <div className="case-actions">
+                        <button type="button" className="button secondary" onClick={() => recognition.start(document.id)}
+                          disabled={!recognition.status || busy}>
+                          {error && !busy ? "Повторить" : "Распознать"}
+                        </button>
+                        <PdfLink className="text-link" href={document.pdf_url}>Открыть PDF</PdfLink>
+                      </div>
                     </li>
                   );
                 })}
               </ul>
             ) : <p className="muted">Перетащите PDF сюда или выберите документ из библиотеки.</p>}
           </section>
-          <CaseChat key={selected.id} chats={chats} item={{ ...selected, documents: selected.documents.map((document) =>
-            library.data?.find(({ id }) => id === document.id) ?? document) }} />
+          <CaseChat key={selected.id} chats={chats} item={{ ...selected, documents }} />
         </>
       )}
     </section>

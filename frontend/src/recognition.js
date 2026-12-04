@@ -6,6 +6,8 @@ const settingsUrl = `${libraryUrl}/ocr`;
 export function useRecognition(refreshLibrary) {
   const [status, setStatus] = useState(null);
   const [connectionError, setConnectionError] = useState("");
+  const [requests, setRequests] = useState({});
+  const starting = useRef(new Set());
   const revision = useRef(null);
   const mutation = useRef(0);
 
@@ -40,10 +42,30 @@ export function useRecognition(refreshLibrary) {
     setStatus(next);
   }
 
+  async function start(id) {
+    if (starting.current.has(id)) return;
+    starting.current.add(id);
+    setRequests((current) => ({ ...current, [id]: { pending: true } }));
+    try {
+      await update(readJson(`${libraryUrl}/${encodeURIComponent(id)}/ocr`, { method: "POST" }));
+      setRequests(({ [id]: finished, ...current }) => current);
+    } catch (error) {
+      setRequests((current) => ({ ...current, [id]: { error: error.message } }));
+    } finally {
+      starting.current.delete(id);
+    }
+  }
+
   return {
     status,
     connectionError,
     configure: (automatic) => update(sendJson(settingsUrl, "PUT", { automatic })),
-    start: (id) => update(readJson(`${libraryUrl}/${encodeURIComponent(id)}/ocr`, { method: "POST" })),
+    start,
+    forDocument: (id) => ({
+      active: status?.active_id === id,
+      queued: status?.queued_ids.includes(id),
+      pending: requests[id]?.pending,
+      error: requests[id]?.error || status?.errors[id],
+    }),
   };
 }

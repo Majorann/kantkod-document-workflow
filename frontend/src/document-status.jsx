@@ -6,15 +6,20 @@ const statuses = {
   indexed: { label: "Текст доступен", icon: "m7 12 3 3 7-7" },
 };
 
-export function DocumentStatus({ document, compact = false }) {
+export function documentTextCoverage(document) {
+  return document.ocr_status === "not_indexed" ? ""
+    : `Страниц с текстом: ${document.indexed_pages.length} из ${document.ocr_processed_pages} обработанных`;
+}
+
+export function DocumentStatus({ document, compact = false, inventory = false }) {
   const status = document.ocr_status;
   const details = statuses[status];
   if (!details) return null;
 
-  const counts = status === "not_indexed"
-    ? ""
-    : `Страниц с текстом: ${document.indexed_pages.length} из ${document.ocr_processed_pages} обработанных`;
-  const description = counts ? `${details.label}. ${counts}` : details.label;
+  const counts = inventory ? "" : documentTextCoverage(document);
+  const label = inventory && status === "not_indexed" ? "Не распознан"
+    : inventory && status === "indexed" ? "Готов к поиску" : details.label;
+  const description = counts ? `${label}. ${counts}` : label;
 
   return (
     <span className="document-status" data-status={status} title={description}
@@ -24,7 +29,7 @@ export function DocumentStatus({ document, compact = false }) {
         <circle cx="12" cy="12" r="9" />
         <path d={details.icon} />
       </svg>
-      {!compact && <span>{details.label}{counts && ` · ${counts}`}</span>}
+      {!compact && <span>{label}{counts && ` · ${counts}`}</span>}
     </span>
   );
 }

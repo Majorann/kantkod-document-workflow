@@ -199,9 +199,9 @@ export function DocumentChat({ active, document, showPage, openTab, chats, chatI
           </section>
         ) : <>
         {chats.unsaved.has(scope) && <p className="muted" role="status">Браузер не смог сохранить этот чат.</p>}
-        {!turns.length && (
+        {!turns.length && (!caseItem || hasText) && (
           <div className="chat-welcome">
-            <p className="muted">{caseItem ? (hasText ? "Задайте вопрос по документам дела." : "Распознайте один из файлов дела, чтобы начать чат.")
+            <p className="muted">{caseItem ? "Задайте вопрос по документам дела."
               : hasText ? "Задайте вопрос или выберите, что подготовить по документу." : "Распознайте документ, чтобы начать чат."}</p>
             {hasText && !caseItem && <div className="chat-actions">
               {starters.map(([label, question]) => (
