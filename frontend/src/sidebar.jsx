@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { acceptsCaseDrop, caseDropContents, documentDragType } from "./cases.jsx";
 import { emptyThreads, searchChatScope, threadTitle } from "./chat-history.js";
 import { ChatIcon } from "./chat-icons.jsx";
+import { RubricFilter } from "./rubrics.jsx";
 import { documentUrl, inventoryUrl, pdfLabel, searchUrl } from "./ui.jsx";
 
 const narrowScreen = "(max-width: 760px)";
@@ -204,33 +205,36 @@ export function Sidebar({ page, threadId, library, cases, chats, allowModel, onA
 
   return (
     <aside className="sidebar" data-open={open}>
-      <nav className="sidebar-rail" aria-label="Основные разделы">
+      <nav className="sidebar-rail" aria-label="Основные разделы" data-section={searching ? "search" : inventory ? "cases" : checking ? "checking" : "library"}>
         <button ref={toggle} type="button" className="rail-control" onClick={() => setOpen(!open)}
           aria-controls="section-drawer" aria-expanded={open}
           aria-label={open ? "Свернуть боковую панель" : "Развернуть боковую панель"}
           title={open ? "Свернуть боковую панель" : "Развернуть боковую панель"}>
           <Icon name="panel" />
         </button>
-        <a className="rail-control" href={searchUrl(threadId)} aria-label="Поиск" title="Поиск"
-          aria-current={searching ? "true" : undefined}
-          onClick={() => setOpen(!window.matchMedia(narrowScreen).matches || (searching && !open))}>
-          <Icon name="search" />
-        </a>
-        <a className="rail-control" href={libraryLink} aria-label="Библиотека" title="Библиотека"
-          aria-current={!inventory && !searching && !checking ? "true" : undefined} onClick={() => setOpen(true)}>
-          <Icon name="library" />
-        </a>
-        <a className="rail-control" href={inventoryUrl()} aria-label="Дела и опись" title="Дела и опись"
-          aria-current={inventory ? "true" : undefined} onClick={() => setOpen(true)}>
-          <Icon name="cases" />
-        </a>
-        <a className="rail-control" href="#/completeness" aria-label="Проверка комплектности" title="Проверка комплектности"
-          aria-current={checking ? "true" : undefined} onClick={selectItem}>
-          <Icon name="completeness" />
-        </a>
+        <div className="rail-sections">
+          <span className="rail-indicator" aria-hidden="true" />
+          <a className="rail-control" href={searchUrl(threadId)} aria-label="Поиск" title="Поиск"
+            aria-current={searching ? "true" : undefined}
+            onClick={() => setOpen(!window.matchMedia(narrowScreen).matches || (searching && !open))}>
+            <Icon name="search" /><span className="rail-label">Поиск</span>
+          </a>
+          <a className="rail-control" href={libraryLink} aria-label="Библиотека" title="Библиотека"
+            aria-current={!inventory && !searching && !checking ? "true" : undefined} onClick={() => setOpen(true)}>
+            <Icon name="library" /><span className="rail-label">Библиотека</span>
+          </a>
+          <a className="rail-control" href={inventoryUrl()} aria-label="Дела и опись" title="Дела и опись"
+            aria-current={inventory ? "true" : undefined} onClick={() => setOpen(true)}>
+            <Icon name="cases" /><span className="rail-label">Дела и опись</span>
+          </a>
+          <a className="rail-control" href="#/completeness" aria-label="Проверка комплектности" title="Проверка комплектности"
+            aria-current={checking ? "true" : undefined} onClick={selectItem}>
+            <Icon name="completeness" /><span className="rail-label">Проверка комплектности</span>
+          </a>
+        </div>
         <button className="rail-control rail-settings" type="button" popoverTarget="sidebar-settings"
           aria-label="Настройки" title="Настройки">
-          <Icon name="settings" />
+          <Icon name="settings" /><span className="rail-label">Настройки</span>
         </button>
       </nav>
       <div ref={settings} className="settings-popover" id="sidebar-settings" popover="auto"
@@ -282,24 +286,13 @@ export function Sidebar({ page, threadId, library, cases, chats, allowModel, onA
           </nav>
         ) : <nav className="drawer" id="section-drawer" aria-label={inventory ? "Список дел" : "Список документов"}>
           <header className="drawer-heading">
-            <a href={inventory ? inventoryUrl() : libraryLink} onClick={selectItem}>{title}</a>
+            <a className={inventory ? undefined : "drawer-library-title"} href={inventory ? inventoryUrl() : libraryLink}
+              onClick={selectItem}>{title}</a>
             <div className="drawer-heading-actions">
             {!inventory && (
-              <details className="drawer-filter" onKeyDown={(event) => {
-                if (event.key === "Escape") { event.stopPropagation(); event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus(); }
-              }}>
-                <summary aria-label="Фильтр по рубрике" title="Фильтр по рубрике" data-active={rubricFilter !== "*"}>
-                  <Icon name="filter" />
-                </summary>
-                <div className="drawer-filter-panel">
-                  <label htmlFor="rubric-filter">Фильтр по рубрике</label>
-                  <select id="rubric-filter" value={rubricFilter} onChange={(event) => onRubricFilterChange(event.target.value)}>
-                    <option value="*">Все рубрики</option>
-                    {(rubrics ?? []).map((rubric) => <option key={rubric.id} value={rubric.id}>{rubric.title}</option>)}
-                    <option value="">Без рубрики</option>
-                  </select>
-                </div>
-              </details>
+              <RubricFilter rubrics={rubrics} value={rubricFilter} onChange={onRubricFilterChange}>
+                <Icon name="filter" />
+              </RubricFilter>
             )}
             <button type="button" className="drawer-icon-button" aria-label="Создать дело" title="Создать дело"
               onClick={() => onCreateCase({})} {...caseDrop("new", onCreateCase)}>
