@@ -200,7 +200,9 @@ class ScenarioApiTest(unittest.TestCase):
                 page.insert_obj(obj)
             page.gen_content()
             original.save(buffer)
-        card = self.upload("Native.pdf", buffer.getvalue())
+        with patch.object(main.recognition, "submit") as OCR:
+            card = self.upload("Native.pdf", buffer.getvalue())
+            self.assertEqual(OCR.call_args.args[0].entry.id, card["id"])
         result = self.result(document_ids=[card["id"]], query="Response deadline")
         self.assertEqual(len(result["sources"]), 1)
         source = result["sources"][0]
@@ -246,6 +248,33 @@ class ScenarioApiTest(unittest.TestCase):
             self.result(**both, permissions=approved)
             payload = transport.call_args.args[0]
             self.assertEqual([fragment["fragment_id"] for fragment in payload["fragments"]], [source["id"]])
+
+    def test_summary_focus_and_model_answer_with_sources(self):
+        card = self.upload("Порядок.docx", word(
+            "Ответственный исполнитель обязан подготовить ответ в течение 15 календарных дней."
+        ))
+        args = dict(scenario_id="summary", document_ids=[card["id"]], query="Выдели сроки")
+        local = self.result(**args)
+        self.assertEqual({row["topic"] for row in local["findings"]}, {"deadlines"})
+        source = local["sources"][0]
+        permissions = {"allow_model": True, "excerpt_ids": [source["id"]]}
+        env = {"DEEPSEEK_MODE": "live", "DEEPSEEK_DATA_TRANSFER_APPROVED": "true", "DEEPSEEK_API_KEY": "synthetic"}
+        with patch.dict(os.environ, env), patch("backend.deepseek._request") as transport:
+            purpose = {"summary": "На подготовку ответа отведено 15 календарных дней.", "citations": [{
+                "fragment_id": source["id"], "quote": "15 календарных дней",
+            }]}
+            transport.return_value = deepseek.ModelResponse(mock=False, data=purpose)
+            shown = self.result(**args, permissions=permissions)
+            interpretation, = [row for row in shown["findings"] if row["code"] == "ai_summary"]
+            self.assertEqual(interpretation["source_ids"], [source["id"]])
+            self.assertEqual(interpretation["detail"], purpose["summary"])
+            self.assertEqual(transport.call_args.args[0]["question"], args["query"])
+
+            purpose["citations"][0]["quote"] = "45 календарных дней"
+            transport.return_value = deepseek.ModelResponse(mock=False, data=purpose)
+            fallback = self.result(**args, permissions=permissions)
+            self.assertFalse(any(row["code"] == "ai_summary" for row in fallback["findings"]))
+            self.assertEqual(fallback["ai"][0]["state"], "failed")
 
     def test_office_summary_formulas_and_mixed_custom_persistence(self):
         xlsx = self.upload("Реестр.xlsx", workbook())

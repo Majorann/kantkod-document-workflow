@@ -27,20 +27,6 @@ export function ScenarioIcon({ name }) {
   );
 }
 
-export function WorkspaceNavigation({ section }) {
-  const links = [["search", "Поиск"], ["package-check", "Проверить комплект"], ["library", "Библиотека"]];
-  return (
-    <header className="scenario-nav">
-      <a className="scenario-wordmark" href="#/search">КАНТКОД</a>
-      <nav aria-label="Рабочее пространство">
-        {links.map(([key, title]) => (
-          <a key={key} href={`#/${key}`} aria-current={section === key ? "page" : undefined}>{title}</a>
-        ))}
-      </nav>
-    </header>
-  );
-}
-
 export function ScenarioRail({ catalog, custom, selected, onSelect }) {
   const builtins = catalog.data?.builtins ?? [];
   const operations = new Map((catalog.data?.operations ?? []).map((operation) => [operation.id, operation]));
@@ -93,7 +79,7 @@ function SourceCard({ source, onSendToModel }) {
           {page ? `Открыть стр. ${page}` : "Открыть файл"} <ScenarioIcon name="external" />
         </a>
         {onSendToModel && source.quote.length <= 1200 && (
-          <button type="button" className="scenario-source-model" onClick={() => onSendToModel(source.id)}
+          <button type="button" className="scenario-source-model" onClick={() => onSendToModel([source.id])}
             title="Передать DeepSeek эту выдержку и текущий запрос">
             Отправить выдержку в DeepSeek
           </button>
@@ -113,7 +99,7 @@ const phases = {
   blocks: "Проверяю блоки", cross_check: "Сверяю между блоками", done: "Готово",
 };
 
-export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAttach, onSendToModel }) {
+export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAttach, onSendToModel, topics = {} }) {
   const [copyState, setCopyState] = useState("");
   const run = turn.run;
   const result = run?.result;
@@ -121,19 +107,25 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
   const sources = result?.sources ?? [];
   const sendToModel = !pending && !busy ? onSendToModel : null;
   const findings = result?.findings ?? [];
-  const stats = Object.entries(statusLabels).map(([key, label]) => ({
-    key, label, count: findings.filter((item) => item.status === key).length,
-  })).filter((item) => item.count);
-  const primaryFindings = findings.filter((item) => item.operation === "search" && item.status === "confirmed").slice(0, 3);
+  const aiSummary = findings.find((item) => item.code === "ai_summary");
+  const primaryFindings = aiSummary ? [aiSummary] : findings.filter((item) =>
+    (item.operation === "search" || item.operation === "summary") && item.status === "confirmed"
+  ).slice(0, 3);
   const details = findings.filter((item) => !primaryFindings.includes(item) && !(
     item.operation === "search" && item.status === "not_found" && !item.detail
   ));
+  const stats = Object.entries(statusLabels).map(([key, label]) => ({
+    key, label, count: details.filter((item) => item.status === key).length,
+  })).filter((item) => item.count);
+  const summaryExcerpts = turn.scenario === "summary" && sendToModel && !aiSummary
+    ? sources.filter(({ quote }) => quote.length <= 1200).slice(0, 8)
+    : [];
   const missing = (result?.actions ?? []).filter(({ type }) => type === "attach_missing");
 
   return (
     <article className="scenario-turn">
       <div className="scenario-question">
-        {turn.title !== "Поиск" && <small>{turn.title}</small>}
+        <span className="scenario-mode-tag"><ScenarioIcon name={turn.icon ?? "search"} />{turn.title}</span>
         {turn.labels.length > 0 && <span className="scenario-question-scope">{turn.labels.join(" · ")}</span>}
         {turn.question && <p>{turn.question}</p>}
       </div>
@@ -158,7 +150,24 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
               )}
               {result.operations.map((operation) => <p key={operation.operation}>{operation.summary}</p>)}
               {!result.operations.length && <p>{result.summary}</p>}
-              {primaryFindings.map((item, index) => <p className="scenario-answer-line" key={index}>{item.detail || item.title}</p>)}
+              {primaryFindings.map((item, index) => (
+                <p className="scenario-answer-line" key={index}>
+                  {item.topic && topics[item.topic] && <strong>{topics[item.topic]} · </strong>}
+                  {item.detail || item.title}
+                </p>
+              ))}
+              {summaryExcerpts.length > 0 && (
+                <details className="scenario-details scenario-summary-consent">
+                  <summary>Сводка с DeepSeek</summary>
+                  <p>DeepSeek получит текст запроса и выдержки из списка.</p>
+                  <ul>{summaryExcerpts.map((source) => (
+                    <li key={source.id}><strong>{source.title}</strong><blockquote>{source.quote}</blockquote></li>
+                  ))}</ul>
+                  <button type="button" onClick={() => sendToModel(summaryExcerpts.map(({ id }) => id))}>
+                    Подтвердить и отправить выдержки
+                  </button>
+                </details>
+              )}
               {details.length > 0 && (
                 <details className="scenario-details">
                   <summary>Замечания и результаты · {details.length}</summary>

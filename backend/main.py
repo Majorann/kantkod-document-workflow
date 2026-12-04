@@ -285,7 +285,9 @@ async def upload_document(request: Request, filename: str, case_id: str | None =
     return await save_pdf_upload(request, filename, case_id, uploads_path())
 
 
-async def save_pdf_upload(request: Request, filename: str, case_id: str | None, directory: Path) -> DocumentCard:
+async def save_pdf_upload(
+    request: Request, filename: str, case_id: str | None, directory: Path, *, recognize_on_upload: bool = False,
+) -> DocumentCard:
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=415, detail="Выберите PDF-файл.")
     case = await run_in_threadpool(case_for_assignment, case_id) if case_id is not None else None
@@ -306,7 +308,10 @@ async def save_pdf_upload(request: Request, filename: str, case_id: str | None, 
                 raise HTTPException(status_code=503, detail="Не удалось прикрепить PDF к делу.") from None
     except OSError:
         raise HTTPException(status_code=503, detail="Не удалось сохранить PDF.") from None
-    recognition.wake()
+    if recognize_on_upload:
+        recognition.submit(document)
+    else:
+        recognition.wake()
     return document.card()
 
 
@@ -600,7 +605,7 @@ def file_document(document_id: str, assignment: CaseAssignment) -> CaseAssignmen
 
 
 async def upload_scenario_pdf(request: Request, filename: str) -> DocumentCard:
-    return await save_pdf_upload(request, filename, None, scenario_uploads_path())
+    return await save_pdf_upload(request, filename, None, scenario_uploads_path(), recognize_on_upload=True)
 
 
 app.include_router(create_router(upload_scenario_pdf))

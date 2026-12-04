@@ -52,13 +52,17 @@ def markdown(result: Result) -> str:
         lines.extend(["", "## Что необходимо сделать", *(f"- [ ] {safe(task)}" for task in dict.fromkeys(tasks))])
     source_map = {source.id: source for source in result.sources}
     numbers = {source.id: index for index, source in enumerate(result.sources, 1)}
+    for item in result.findings:
+        if item.code == "ai_summary":
+            refs = " ".join(f"[{numbers[key]}]" for key in item.source_ids if key in source_map)
+            lines.extend(["", "## Смысловая сводка DeepSeek", safe(item.detail) + (f" {refs}" if refs else "")])
     groups = [
         ("Замечания и несоответствия", {"potential", "not_found", "needs_review"}),
         ("Подтверждённые сведения", {"confirmed"}),
         ("Непроверенные области и ограничения", {"not_checked", "unavailable"}),
     ]
     for title, statuses in groups:
-        rows = [item for item in result.findings if item.status in statuses]
+        rows = [item for item in result.findings if item.status in statuses and item.code != "ai_summary"]
         show_coverage = "unavailable" in statuses
         if not rows and not (show_coverage and (result.limitations or result.errors or result.coverage)):
             continue

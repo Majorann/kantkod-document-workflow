@@ -208,13 +208,13 @@ public static class KantkodServerJob
         }
     }
 
-    if (!$apiSchema.paths.'/api/v1/package-report'.post) {
-        throw "Запущенный API не поддерживает отчёт по комплекту. Журнал: $apiErrors"
+    if (!$apiSchema.paths.'/api/v1/scenarios/catalog'.get) {
+        throw "Запущенный API не поддерживает сценарии документов. Журнал: $apiErrors"
     }
 
     Write-Host "API: $apiAddress/docs"
-    Write-Host "Проверить комплект: $webAddress/#/package-check"
-    Write-Host 'Добавьте PDF комплекта. Распознавание и локальный анализ начнутся автоматически.'
+    Write-Host "КАНТКОД: $webAddress/"
+    Write-Host 'Прикрепите документы и выберите сценарий. Для PDF запустится локальное распознавание.'
     Write-Host "Библиотека для проверки: $env:KANTKOD_LIBRARY"
     Write-Host 'Для остановки закройте окно запуска или нажмите Ctrl+C. Если CMD запросит подтверждение, введите Y.'
     Set-Location -LiteralPath $frontend
