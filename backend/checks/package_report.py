@@ -23,7 +23,10 @@ from .package_deadline import PREPARATION_CUE, PRIMARY_CUE, DeadlineReading, rea
 
 DOCUMENT_KIND = KIND + r"|распоряжени\w*|инструкци\w*|регламент\w*|положени\w*|договор\w*|закон\w*"
 ACT_NUMBER_SIGN = r"(?:№|\.?[ \t]*[nmнму][ \t]*2(?!\d)|[nн][qо°]|[mм](?=[ \t]+\d))"
-ACT_NUMBER = rf"{NUMBER}(?:\s*[-–]\s*(?:р[пг]?|фз|па)\b)?"
+# A number must end at a citation delimiter. An OCR mark inside the token
+# must not turn its leading digits into the identity of a different act.
+NUMBER_END = r"""(?=$|\s|[«»„“”"'():;\[\]]|[.,](?!\d))(?!\s*[?\ufffd*])"""
+ACT_NUMBER = rf"{NUMBER}(?:\s*[-–]\s*(?:р[пг]?|фз|па)\b)?{NUMBER_END}"
 REFERENCE_DETAILS = (
     rf"(?P<issuer>(?:[ \t]+[а-яё]+){{0,8}}?)[ \t]+"
     rf"(?:от\s+(?P<date_first>{DATE.pattern})\s*(?:г(?:ода|\.)?\s*)?"

@@ -199,6 +199,29 @@ class PackageReportAmendmentsTest(unittest.TestCase):
                 self.assertEqual(direct.state, "needs_review")
                 self.assertEqual([item.document_id for item in direct.evidence], ["amending"])
 
+    def test_partial_number_cannot_select_a_prefix_or_a_guessed_target(self):
+        for number in ("№ 75?0", "№ 75�0", "№ 75*0", "№ 75 ?0", "№ 75?"):
+            with self.subTest(number=number):
+                links = self.report({
+                    "amending": self.amendment(number),
+                    "prefix": [self.issuer, "ПОСТАНОВЛЕНИЕ", "от 25 ноября 2020 г. № 75"],
+                    "possible": [self.issuer, "ПОСТАНОВЛЕНИЕ", "от 25 ноября 2020 г. № 7530"],
+                })
+                direct, = [link for link in links if link.label == AMENDED_ACT_LABEL]
+                self.assertEqual(direct.state, "needs_review")
+                source, = direct.evidence
+                self.assertIn(number, source.quote)
+                self.assertEqual(source.pdf_url, "/api/v1/library/amending/pdf#page=1")
+                self.assertFalse(any("№ 75" in link.reason or link.state == "matched" for link in links))
+
+    def test_complete_composite_numbers_still_match(self):
+        for number in ("12/34", "56-78", "15 – рп", "97-ФЗ"):
+            with self.subTest(number=number):
+                target = [self.issuer, "ПОСТАНОВЛЕНИЕ", f"от 25 ноября 2020 г. № {number}."]
+                direct, *_ = self.report({"amending": self.amendment(f"№ {number}"), "target": target})
+                self.assertEqual(direct.state, "matched")
+                self.assertEqual([item.document_id for item in direct.evidence], ["amending", "target"])
+
     def test_ambiguous_or_different_issuer_prevents_confirmation(self):
         for files in (
             {"first": self.revised, "second": self.revised},
