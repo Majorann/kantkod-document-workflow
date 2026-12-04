@@ -1,4 +1,5 @@
 import unittest
+from datetime import date
 from pathlib import Path
 
 from backend.checks.completeness import Mark, ReviewPacket, appendices
@@ -47,6 +48,85 @@ class CompletenessTest(unittest.TestCase):
         self.packet.headings.pop()
         self.packet.proposal["matches"].pop()
         self.packet.proposal["unmatched_reference_ids"] = ["p3"]
+
+    def mark_unnumbered_root(self):
+        self.document.entry.date = date(2021, 9, 8)
+        reference = self.packet.references[0]
+        reference.unnumbered = True
+        reference.verified_text = "согласно приложению."
+        heading = self.packet.headings[0]
+        heading.unnumbered = True
+        heading.verified_text = (
+            "Приложение\nк постановлению от 08 сентября 2021 г. № 42\nПорядок подачи заявления"
+        )
+
+    def test_confirmed_unnumbered_root_and_numbered_nested_appendix(self):
+        self.mark_unnumbered_root()
+        act, order = self.rows()
+        self.assertEqual((act.expected_appendix, act.status, act.found_page),
+                         ("Приложение без номера к постановлению", "pass", 2))
+        self.assertEqual([source.side for source in act.evidence], ["reference", "appendix"])
+        self.assertEqual((order.expected_appendix, order.status, order.found_page),
+                         ("Приложение № 1 к порядку из приложения без номера", "pass", 4))
+
+    def test_ocr_omission_is_not_a_confirmed_unnumbered_reference(self):
+        self.mark_unnumbered_root()
+        self.packet.references[0].verified_text = None
+        for text, description in (
+            ("согласно приложению.", "Возможная ссылка на приложение без номера"),
+            ("согласно приложению №;", "Ссылка с неустановленным номером"),
+            ("согласно приложению .М2 ;", "Ссылка с неустановленным номером"),
+        ):
+            with self.subTest(text=text):
+                self.packet.references[0].unnumbered = False
+                self.document.ocr.pages[0].fragments[0].text = text
+                row = self.rows()[0]
+                self.assertEqual((row.expected_appendix, row.status, row.found_page), (description, "needs_review", None))
+
+    def test_unnumbered_attestation_cannot_override_a_number_or_wrong_act(self):
+        self.mark_unnumbered_root()
+        reference, heading = self.packet.references[0], self.packet.headings[0]
+        reference_text, heading_text = reference.verified_text, heading.verified_text
+        for obj, original, changed in (
+            (reference, reference_text, "согласно приложению № 1."),
+            (reference, reference_text, "согласно приложению к указанному постановлению."),
+            (heading, heading_text, heading_text.replace("Приложение", "Приложение № 1")),
+            (heading, heading_text, heading_text.replace("2021", "2020")),
+            (heading, heading_text, heading_text.replace("№ 42", "№ 77")),
+            (heading, heading_text, "Приложение к постановлению № 42\nИзменения к закону от 08 сентября 2021 г."),
+        ):
+            with self.subTest(text=changed):
+                obj.verified_text = changed
+                row = self.rows()[0]
+                self.assertEqual((row.status, row.found_page), ("needs_review", None))
+                obj.verified_text = original
+
+    def test_confirmed_unnumbered_heading_can_cite_parent_number_before_date(self):
+        self.mark_unnumbered_root()
+        self.packet.headings[0].verified_text = (
+            "Приложение к постановлению № 42 от 08 сентября 2021 г.\nПорядок подачи заявления"
+        )
+        self.assertEqual((self.rows()[0].status, self.rows()[0].found_page), ("pass", 2))
+
+    def test_multiple_unnumbered_headings_require_review_even_with_one_suggestion(self):
+        self.mark_unnumbered_root()
+        self.packet.headings.append(Mark(
+            fragment_ids=["p5"], parent_id="act", unnumbered=True,
+            verified_text=self.packet.headings[0].verified_text,
+        ))
+        row = self.rows()[0]
+        self.assertEqual((row.status, row.found_page), ("needs_review", None))
+        self.assertIn("несколько", row.reason)
+        self.assertEqual([source.fragment_id for source in row.evidence if source.side == "appendix"], ["p2", "p5"])
+
+    def test_unmatched_unnumbered_reference_does_not_assert_absence(self):
+        self.mark_unnumbered_root()
+        self.packet.references = self.packet.references[:1]
+        self.packet.headings = []
+        self.packet.proposal = {"matches": [], "unmatched_reference_ids": ["p1"]}
+        row, = self.rows()
+        self.assertEqual((row.status, row.found_page), ("needs_review", None))
+        self.assertIn("Не подтверждён подходящий заголовок без номера", row.reason)
 
     def test_separates_same_number_by_parent_and_links_evidence(self):
         act, order = self.rows()
