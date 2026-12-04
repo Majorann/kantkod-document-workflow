@@ -9,7 +9,7 @@ from typing import Optional
 
 from ..checks.completeness import (
     ACT, ACT_NUMBER, HEADING, NUMBER_SIGN, REFERENCE, TO_ACT, TO_ORDER, TO_THIS_ORDER,
-    Mark, ReviewPacket,
+    UNNUMBERED_HEADING, UNNUMBERED_REFERENCE, Mark, ReviewPacket,
 )
 from .ocr import DocumentOcr, Fragment
 
@@ -58,6 +58,7 @@ def heading_at_page_start(fragments: list[Fragment]) -> Optional[HeadingDraft]:
 
     qualifier_start = (
         number.end() if number
+        else heading_cue.end() if heading_cue and UNNUMBERED_HEADING.match(text)
         else len(first) if (heading_cue or HEADING_PREFIX.match(first)) and len(nearby) > 1
         else 0
     )
@@ -96,13 +97,15 @@ def references_on_page(fragments: list[Fragment], parent_id: Optional[str]) -> l
         nearby = fragments[index:index + 3]
         text = " ".join(part.text for part in nearby)
         cues = [cue for cue in REFERENCE_CUE.finditer(text) if cue.start() < len(fragment.text)]
-        if not cues:
+        unnumbered = [match for match in UNNUMBERED_REFERENCE.finditer(text) if match.start() < len(fragment.text)]
+        if not cues and not unnumbered:
             continue
         matches = [REFERENCE.match(text, cue.start()) for cue in cues]
-        end = max(match.end() if match else cue.end() for cue, match in zip(cues, matches))
+        ends = [match.end() if match else cue.end() for cue, match in zip(cues, matches)]
+        end = max([*ends, *(match.end() for match in unnumbered)])
         tail = text[end:]
         parent = None
-        if len(cues) == 1 and normalized_number(matches[0]) and not MORE_NUMBERS.match(tail):
+        if len(cues) == 1 and not unnumbered and normalized_number(matches[0]) and not MORE_NUMBERS.match(tail):
             suffix = tail.lstrip(" ,\t\r\n")
             qualifier = TO_THIS_ORDER.match(suffix)
             if qualifier:
@@ -110,6 +113,11 @@ def references_on_page(fragments: list[Fragment], parent_id: Optional[str]) -> l
                 if parent_id != ACT:
                     parent = parent_id
             elif parent_id == ACT and not PARENT_CUE.match(suffix):
+                parent = ACT
+        elif not cues and len(unnumbered) == 1:
+            if TO_THIS_ORDER.search(unnumbered[0][0]):
+                parent = parent_id if parent_id != ACT else None
+            elif parent_id == ACT:
                 parent = ACT
         marks.append(Mark(
             fragment_ids=[part.fragment_id for part in fragments_through(nearby, end)],

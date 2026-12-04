@@ -3,12 +3,14 @@ import os
 import re
 from bisect import bisect_left
 from dataclasses import dataclass, replace
-from typing import Any, Literal, Optional
+from pathlib import Path
+from typing import Any, Literal, Optional, Union
 
 from pydantic import BaseModel, Field
 
 from ..core.appendix_links import resolve_appendix_links
 from ..core.document_relationships import normalize_title
+from ..core.document_search import DATE, document_date
 from ..core.library import Document, library_path
 from ..core.ocr import pdf_page_count
 from ..deepseek import (
@@ -18,13 +20,25 @@ from ..schemas import Check, Evidence, Position
 
 
 ACT = "act"
+UNNUMBERED = "unnumbered"
+Designation = Union[int, Literal["unnumbered"]]
 NUMBER_SIGN = r"(?:№|\.?\s*[nmнму]\s*2)"
 ACT_NUMBER = re.compile(rf"{NUMBER_SIGN}\s*([\w/-]+)", re.I)
+ACT_DATE_BEFORE_NUMBER = re.compile(rf"\bот\s+{DATE.pattern}\s*(?:г(?:ода)?\.?\s*)?\Z", re.I)
+ACT_DATE_AFTER_NUMBER = re.compile(rf"\s+от\s+{DATE.pattern}", re.I)
 REFERENCE = re.compile(rf"\bприложени(?:ю|и|е|я|ем)\s*{NUMBER_SIGN}\s*(\d+)\b", re.I)
 HEADING = re.compile(rf"^\s*приложение\s*(?:{NUMBER_SIGN})?\s*(\d+)\b", re.I)
 TO_ACT = re.compile(r"\bк\s+постановлению\b", re.I)
 TO_ORDER = re.compile(r"\bк\s+порядку\b", re.I)
 TO_THIS_ORDER = re.compile(r"\bк\s+настоящ(?:ему|им)\s+порядк(?:у|ам)\b", re.I)
+TO_THIS_ACT = re.compile(r"\bк\s+настоящему\s+постановлению\b", re.I)
+UNNUMBERED_REFERENCE = re.compile(
+    rf"\b(?:согласно\s+приложению|в\s+приложении(?=\s+{TO_THIS_ACT.pattern}))"
+    rf"(?:\s+{TO_THIS_ACT.pattern}|\s+{TO_THIS_ORDER.pattern}(?:\s+и\s+условиям)?)?"
+    rf"(?!\s*(?:,\s*)?{NUMBER_SIGN})"
+    r"(?=\s*[.,;)]|\s*\Z)", re.I,
+)
+UNNUMBERED_HEADING = re.compile(rf"^\s*приложение\s+(?:{TO_ACT.pattern}|{TO_ORDER.pattern})", re.I)
 
 
 class Mark(BaseModel):
@@ -32,6 +46,7 @@ class Mark(BaseModel):
     parent_id: Optional[str] = None
     verified_text: Optional[str] = Field(default=None, min_length=1)
     section_marker: Optional[str] = Field(default=None, min_length=1)
+    unnumbered: bool = False
 
 
 class ReviewPacket(BaseModel):
@@ -121,21 +136,32 @@ def appendices(
     located = locate_marks(document, packet)
     gap = coverage_gap(document, packet, page_count, require_review=not automatic)
     headings = [located[mark.fragment_ids[0]] for mark in packet.headings if mark.fragment_ids[0] in located]
+    heading_designations = {heading.id: designation(heading, heading=True) for heading in headings}
+
     def refers_to_act(heading: LocatedMark) -> bool:
         parent = TO_ACT.search(heading.text)
         if not parent or not document.entry.number:
             return False
         cited_number = ACT_NUMBER.search(heading.text, pos=parent.end())
-        return bool(cited_number and cited_number[1].casefold() == document.entry.number.casefold())
+        if not cited_number or cited_number[1].casefold() != document.entry.number.casefold():
+            return False
+        if heading_designations[heading.id] != UNNUMBERED:
+            return True
+        cited_date = ACT_DATE_BEFORE_NUMBER.search(heading.text[parent.end():cited_number.start()])
+        if cited_date is None:
+            cited_date = ACT_DATE_AFTER_NUMBER.match(heading.text, pos=cited_number.end())
+        return bool(
+            document.entry.date and cited_date and document_date(cited_date[1]) == document.entry.date
+        )
 
     # Each top-level heading defines the start of its own section in PDF order.
     roots = sorted(
         (heading for heading in headings if heading.mark.parent_id == ACT
-         and HEADING.search(heading.text) and refers_to_act(heading)),
+         and heading_designations[heading.id] is not None and refers_to_act(heading)),
         key=lambda heading: heading.position,
     )
     root_positions = [root.position for root in roots]
-    root_numbers = [number(HEADING, root.text) for root in roots]
+    root_designations = [heading_designations[root.id] for root in roots]
     markers = [normalize_title(root.mark.section_marker or "") for root in roots]
 
     def parent_key(span: LocatedMark, *, heading: bool) -> Optional[str]:
@@ -145,7 +171,7 @@ def appendices(
             if heading:
                 return ACT if span.position in root_positions else None
             return ACT if index < 0 and not TO_THIS_ORDER.search(span.text) else None
-        if index < 0 or parent != roots[index].id or root_numbers.count(root_numbers[index]) != 1:
+        if index < 0 or parent != roots[index].id or root_designations.count(root_designations[index]) != 1:
             return None
         if heading:
             marker = markers[index]
@@ -157,7 +183,7 @@ def appendices(
         return parent
 
     heading_keys = {
-        heading.id: (number(HEADING, heading.text), parent_key(heading, heading=True))
+        heading.id: (heading_designations[heading.id], parent_key(heading, heading=True))
         for heading in headings
     }
     catalog_uncertain = (len(headings) != len(packet.headings)
@@ -185,15 +211,21 @@ def appendices(
         if ref is None:
             rows.append(review(document, gap or "Фрагмент ссылки отсутствует в сохранённом OCR."))
             continue
-        expected = number(REFERENCE, ref.text)
+        expected = designation(ref, heading=False)
         parent = parent_key(ref, heading=False)
-        scope = "к постановлению" if parent == ACT else "к порядку"
-        if parent and parent != ACT:
-            scope += f" из приложения № {heading_keys[parent][0]}"
-        label = f"Приложение № {expected} {scope}" if expected and parent else (
-            f"Приложение № {expected}" if expected else "Ссылка с неустановленным номером"
-        )
-        matching = {key for key, value in heading_keys.items() if value == (expected, parent)}
+        unsure_unnumbered = expected is None and (ref.mark.unnumbered or bool(UNNUMBERED_REFERENCE.search(ref.text)))
+        if expected is None:
+            label = "Возможная ссылка на приложение без номера" if unsure_unnumbered else "Ссылка с неустановленным номером"
+        else:
+            label = f"Приложение {designation_text(expected)}"
+            if parent == ACT:
+                label += " к постановлению"
+            elif parent:
+                label += f" к порядку из приложения {designation_text(heading_keys[parent][0])}"
+        matching = {
+            key for key, value in heading_keys.items()
+            if expected is not None and parent is not None and value == (expected, parent)
+        }
         suggested = proposed.get(ref_id, set())
         unmatched = ref_id in resolution.unmatched_reference_ids
         sources = [evidence(document, ref, "reference")]
@@ -208,7 +240,10 @@ def appendices(
         if gap:
             row.reason = gap
         elif expected is None:
-            row.reason = "В ссылке не удалось однозначно прочитать номер приложения."
+            row.reason = (
+                "Нужно сверить по PDF, что ссылка ведёт к приложению без номера."
+                if unsure_unnumbered else "В ссылке не удалось однозначно прочитать номер приложения."
+            )
         elif parent is None:
             row.reason = "Не удалось подтвердить родительский раздел ссылки."
         elif model_error:
@@ -218,7 +253,10 @@ def appendices(
         elif len(matching) > 1 or len(suggested) > 1 or (suggested and unmatched):
             row.reason = "Найдено несколько подходящих заголовков или противоречивых кандидатов."
         elif suggested and suggested != matching:
-            row.reason = "У предложенного заголовка отличается номер или родительский раздел."
+            row.reason = (
+                "У предложенного заголовка не подтверждены обозначение без номера или связь с тем же родителем."
+                if expected == UNNUMBERED else "У предложенного заголовка отличается номер или родительский раздел."
+            )
         elif catalog_uncertain:
             row.reason = "Есть заголовок с неподтверждённым номером, родительским разделом или фрагментом OCR."
         elif not automatic and not packet.heading_inventory_complete:
@@ -226,9 +264,14 @@ def appendices(
         elif suggested:
             row.status = "pass"
             row.found_page = located[next(iter(suggested))].page
-            row.reason = "Номер и родительский раздел совпали. Найден один подтверждённый заголовок."
+            row.reason = (
+                "Ссылка и единственный заголовок без номера относятся к одному родительскому разделу."
+                if expected == UNNUMBERED else "Номер и родительский раздел совпали. Найден один подтверждённый заголовок."
+            )
         elif automatic and not matching:
             row.reason = "В OCR нет однозначного заголовка. Отсутствие приложения требует ручной сверки PDF."
+        elif unmatched and not matching and expected == UNNUMBERED:
+            row.reason = "Не подтверждён подходящий заголовок без номера. Нужно сверить обозначение и родителя по PDF."
         elif unmatched and not matching:
             row.status = "mismatch"
             row.reason = f"Проверены все {page_count} физические страницы PDF. Подходящий заголовок отсутствует."
@@ -247,6 +290,21 @@ def appendices(
         "В разметке нет ссылок на приложения для проверки."
     )
     return rows or [review(document, gap or empty_reason)]
+
+
+def designation(span: LocatedMark, *, heading: bool) -> Optional[Designation]:
+    numeric = number(HEADING if heading else REFERENCE, span.text)
+    unnumbered_pattern = UNNUMBERED_HEADING if heading else UNNUMBERED_REFERENCE
+    unnumbered_matches = list(unnumbered_pattern.finditer(span.text))
+    if span.mark.unnumbered:
+        if span.mark.verified_text and numeric is None and len(unnumbered_matches) == 1:
+            return UNNUMBERED
+        return None
+    return numeric if not unnumbered_matches else None
+
+
+def designation_text(value: Designation) -> str:
+    return "без номера" if value == UNNUMBERED else f"№ {value}"
 
 
 def number(pattern: re.Pattern, quote: str) -> Optional[int]:
