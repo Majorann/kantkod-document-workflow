@@ -2,15 +2,11 @@ import React, { useEffect, useRef, useState } from "react";
 import { readJson, sendJson, useResource } from "./ui.jsx";
 import { finalStates, ScenarioIcon, ScenarioReply } from "./scenario-ui.jsx";
 import { scenarioApi as api, scenarioChoices, scenarioInputIssue, ScenarioLibrary } from "./scenario-library.jsx";
+import { impactRoles, tasksPrompt } from "./scenario-fields.js";
 import "./scenario-workspace.css";
 import "./scenario-library.css";
 const maxAttachments = 20;
 const defaultTitle = "Найти ответ с источниками";
-const impactRoles = [
-  ["old_revision_id", "Старая редакция"],
-  ["new_revision_id", "Новая редакция"],
-  ["instruction_id", "Связанная инструкция"],
-];
 const fileLabel = ({ title, format }) => title.toLowerCase().endsWith(`.${format}`) ? title : `${title}.${format}`;
 function attachmentLabel(doc, documents) {
   const name = fileLabel(doc);
@@ -46,9 +42,6 @@ const queryHints = {
   spelling: ["Орфографию можно проверить без вопроса", "Проверка запускается по локальному словарю."],
   full_ai: ["На что обратить особое внимание?", "Без запроса проверяются все категории сценария."],
 };
-const tasksPrompt = "Таблица поручений. Собери явно указанные поручения, ответственных и сроки. "
-  + "Для каждой строки приведи точную цитату. Если ответственный или срок отсутствует, отметь пропуск.";
-
 function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, editor, busy, adding, canSubmit,
   library, attachFiles, attachLibrary, remove, toggleMention, onSubmit, fullPdf, consent, setConsent, notice,
   scenario, scenarios, onPickScenario, onClearScenario, hints, ocr, retryOcr, summaryFormat, setSummaryFormat, web, impact, setImpact }) {

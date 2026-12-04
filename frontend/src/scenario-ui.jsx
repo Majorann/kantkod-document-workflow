@@ -1,3 +1,4 @@
+import { locationLabel } from "./scenario-fields.js";
 import React, { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -29,14 +30,6 @@ export function ScenarioIcon({ name }) {
       <path d={paths[name] ?? paths.settings} />
     </svg>
   );
-}
-
-function locationLabel(source) {
-  const location = source.location;
-  if (location.kind === "pdf") return `PDF · стр. ${location.page}`;
-  if (location.kind === "xlsx") return `XLSX · ${location.sheet}!${location.cell}`;
-  const element = { paragraph: "абзац", heading: "заголовок", table_cell: "ячейка таблицы" }[location.element];
-  return `DOCX · раздел ${location.section}, ${element} ${location.block_path.join(".")}`;
 }
 
 function SourceCard({ source, onSendToModel }) {

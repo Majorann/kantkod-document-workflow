@@ -1,4 +1,4 @@
-#composer { position: relative; }
+#composer { position: relative; border-radius: 22px; }
 .composer-picker {
   position: absolute;
   z-index: 4;
@@ -65,3 +65,52 @@
   font: inherit;
 }
 #transfer-consent form { display: flex; justify-content: flex-end; gap: 8px; }
+
+#composer .scenario-fields {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 8px;
+  padding: 6px 9px;
+}
+.scenario-heading, .composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#scenario-hint, #scenario-issue, .attachment-issue { color: #c7c2d1; font-size: .85rem; }
+#scenario-issue:empty, #scenario-hint:empty, #scenario-options:empty, #composer #chips:empty { display: none; }
+#scenario-options label { display: inline-flex; flex-direction: column; flex: 1 1 145px; min-width: 0; gap: 4px; font-size: .88rem; }
+#scenario-options { display: flex; gap: 8px; flex-wrap: wrap; }
+#scenario-options select { border: 1px solid #676273; background: #272530; border-radius: 9px; padding: 6px; min-width: 0; }
+#composer #chips { margin: 0; max-height: 100px; overflow: auto; }
+#composer .chip { max-width: 100%; }
+#composer .chip span { min-width: 0; overflow-wrap: anywhere; }
+#composer .chip small { color: #dbd3e2; overflow-wrap: anywhere; }
+#composer textarea { width: 100%; border: 1px solid var(--line); padding: 8px; border-radius: 9px; }
+#composer button:is(#attach, #send) { display: inline-flex; gap: 6px; width: auto; height: auto; min-height: 34px; padding: 5px 10px; align-items: center; }
+#composer #send { border-radius: 12px; }
+#composer #quick-scenario { width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 8px; }
+#composer [hidden] { display: none !important; }
+.dokozavr-sources { white-space: normal; overflow-wrap: anywhere; }
+.dokozavr-sources p, .dokozavr-sources details { margin-block: 6px; }
+.dokozavr-sources .analysis-state { color: #d7d1e4; font-size: .87em; }
+.dokozavr-sources .result-status, .finding-status { color: #eccbc3; }
+.dokozavr-result-table { overflow: auto; }
+.dokozavr-result-table table { width: 100%; border-collapse: collapse; text-align: left; }
+.dokozavr-result-table :is(th, td) { border: 1px solid #676273; padding: 6px 9px; vertical-align: top; min-width: 6.5rem; }
+.dokozavr-result-table td ul { margin: 0; padding: 0; list-style: none; }
+#transfer-original { display: inline-block; color: #d5c0ff; margin-bottom: 12px; }
+#transfer-original[hidden] { display: none; }
+#composer .chip { padding: 4px 8px; border-radius: 12px; }
+#composer .chip button { width: 26px; height: 26px; padding: 0; }
+#composer .chip .glyph { width: 16px; height: 16px; }
+#composer .chip small { font-size: .73rem; }
+.conversation #log { padding-bottom: 10px; }
+@media (max-width: 650px) {
+  #composer .scenario-fields { padding: 5px; }
+  #scenario-options label { flex-basis: 100%; }
+  .bubble { max-width: 100%; }
+}
+#composer .scope-reset { width: auto; height: auto; padding: 4px 8px; border-radius: 9px; font-size: .8rem; }
+.attachment-issue { flex-basis: 100%; }
+@media (max-width: 650px) {
+  .composer-actions { flex-wrap: wrap; }
+  #composer #send { margin-inline-start: auto; }
+}
