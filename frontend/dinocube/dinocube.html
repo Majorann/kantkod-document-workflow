@@ -2,8 +2,90 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Докозавр</title>
-  <script>location.replace('../' + location.search + location.hash);</script>
+  <script>
+    if (location.protocol === 'http:' || location.protocol === 'https:') {
+      location.replace('../' + location.search + location.hash);
+    }
+  </script>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; background: #17171e; color: #e6e4eb; }
+    main { max-width: 48rem; margin: 3rem auto; padding: 0 1rem; }
+    a { color: #d5c0ff; }
+    details { margin: .75rem 0; padding: .75rem 1rem; border: 1px solid #676273; border-radius: .75rem; }
+    summary { cursor: pointer; overflow-wrap: anywhere; }
+    article { margin: 1rem 0; }
+    article p { white-space: pre-wrap; overflow-wrap: anywhere; }
+    time { color: #bcb9c9; font-size: .85rem; }
+  </style>
 </head>
-<body><a href="../">Открыть Докозавр</a></body>
+<body>
+  <main>
+    <h1>Докозавр</h1>
+    <p>Запустите <code>start-local.bat</code> из папки проекта, затем <a href="http://127.0.0.1:5173/">откройте рабочий экран</a>.</p>
+    <h2>История из автономного файла</h2>
+    <div id="archive"></div>
+    <noscript><p>Чтобы прочитать сохранённую историю, включите JavaScript в браузере.</p></noscript>
+  </main>
+  <script>
+    const archive = document.getElementById('archive');
+    const dateFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' });
+
+    function element(tag, value) {
+      const node = document.createElement(tag);
+      node.textContent = value;
+      return node;
+    }
+
+    function readHistory() {
+      const messages = [];
+      for (let index = 0; index < localStorage.length; index += 1) {
+        const key = localStorage.key(index);
+        if (!key?.startsWith('dinocube.message.v1.')) continue;
+        try {
+          const message = JSON.parse(localStorage.getItem(key));
+          if (typeof message?.room !== 'string' || typeof message.text !== 'string' ||
+              Number.isNaN(new Date(message.at).getTime()) || !Number.isFinite(message.at)) continue;
+          messages.push(message);
+        } catch {
+          // A damaged record must not prevent access to the other chats.
+        }
+      }
+
+      const rooms = new Map();
+      for (const message of messages.sort((first, second) => first.at - second.at)) {
+        if (!rooms.has(message.room)) rooms.set(message.room, []);
+        rooms.get(message.room).push(message);
+      }
+      return [...rooms.values()].sort((first, second) => second.at(-1).at - first.at(-1).at);
+    }
+
+    function showChat(messages) {
+      const chat = document.createElement('details');
+      const first = messages[0];
+      chat.append(element('summary', ((typeof first.title === 'string' && first.title) ||
+        first.text || 'Сохранённый чат').slice(0, 100)));
+      for (const message of messages) {
+        const row = document.createElement('article');
+        const role = message.role === 'assistant' ? 'Докозавр' : 'Вы';
+        const time = element('time', dateFormat.format(message.at));
+        time.dateTime = new Date(message.at).toISOString();
+        row.append(element('strong', role), document.createTextNode(' · '), time, element('p', message.text));
+        chat.append(row);
+      }
+      return chat;
+    }
+
+    if (location.protocol === 'file:') {
+      try {
+        const rooms = readHistory();
+        archive.append(...rooms.map(showChat));
+        if (!rooms.length) archive.textContent = 'Для этого файла в текущем браузере нет сохранённых чатов.';
+      } catch {
+        archive.textContent = 'Браузер ограничил доступ к истории локального файла.';
+      }
+    }
+  </script>
+</body>
 </html>

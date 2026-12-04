@@ -1,7 +1,9 @@
 import {
-  freshDocuments, getDocument, loadCatalog, loadLibrary, queueRecognition,
-  runScenario, sendChat, upload, waitForRecognition,
+  freshDocuments, getDocument, loadCatalog, loadCustom, loadLibrary, loadRecognition, queueRecognition,
+  runScenario, saveScenario, searchLibrary, upload, waitForRecognition,
 } from "./dokozavr-api.js";
+import { impactRoles, tasksPrompt } from "./scenario-fields.js";
+import { renderResult, renderLibraryResult } from "./dokozavr-result.js";
 
 'use strict';
 const $=id=>document.getElementById(id);
@@ -33,49 +35,43 @@ function validate(data){
 function packet(list){return {schemaVersion:1,scenarios:list.map(s=>Object.fromEntries(fields.map(k=>[k,s[k]])))}}
 let scenarios=baseline.map(s=>({...s})),startupIssue='';
 try{const raw=localStorage.getItem(modelKey);if(raw){const saved=validate(JSON.parse(raw));scenarios=[...baseline.map(b=>({...saved.find(s=>s.id===b.id)||b,isBuiltIn:true})),...saved.filter(s=>!defaults(s.id)).map(s=>({...s,isBuiltIn:false}))]}}catch{startupIssue='Не удалось прочитать сохранённые сценарии.'}
-function commit(next){try{localStorage.setItem(modelKey,JSON.stringify(packet(next)));scenarios=next;if(library.open)renderLibrary();renderRail();renderChips();return true}catch{notice('Не удалось сохранить сценарии в хранилище браузера.');return false}}
+function commit(next){try{localStorage.setItem(modelKey,JSON.stringify(packet(next.filter(({ id }) => !workflow.has(id)))));scenarios=next;if(library.open)renderLibrary();renderRail();renderChips();return true}catch{notice('Не удалось сохранить сценарии в хранилище браузера.');return false}}
 function copyOf(s){return {...s,id:uid(),name:s.name+' (копия)',isBuiltIn:false,createdAt:stamp(),updatedAt:stamp()}}
 function download(list){const url=URL.createObjectURL(new Blob([JSON.stringify(packet(list),null,2)],{type:'application/json'}));const a=el('a');a.href=url;a.download='докозавр-сценарии.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)}
 
 
-let selected=null, documents=[], mentionIds=[], impact={}, loading=false, busy=false, closeTimer,toastTimer, menuId=null;
+let selected=null, documents=[], mentionIds=[], impact={}, loading=false, busy=false, closeTimer,toastTimer;
 const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
 function notice(message){const target=$('sheet').open?$('sheetNotice'):library.open?$('libraryNotice'):$('toast');target.textContent=message;clearTimeout(toastTimer);toastTimer=setTimeout(()=>target.textContent='',5500)}
 document.querySelectorAll('[data-icon]').forEach(n=>n.prepend(icon(n.dataset.icon)));
 function expand(on){clearTimeout(closeTimer);$('rail').classList.toggle('open',on);$('railToggle').setAttribute('aria-expanded',on)}
-function later(){clearTimeout(closeTimer);closeTimer=setTimeout(()=>{if(!library.open&&!menuId&&!$('sheet').open&&!$('rail').matches(':hover')&&!$('rail').contains(document.activeElement?.matches(':focus-visible')?document.activeElement:null))expand(false)},250)}
+function later(){clearTimeout(closeTimer);closeTimer=setTimeout(()=>{if(!library.open&&!$('sheet').open&&!$('rail').matches(':hover')&&!$('rail').contains(document.activeElement?.matches(':focus-visible')?document.activeElement:null))expand(false)},250)}
 $('rail').onpointerenter=e=>{if(e.pointerType==='mouse')expand(true)};
 $('rail').onpointerleave=later;
 $('rail').onfocusin=e=>{if(e.target.matches(':focus-visible'))expand(true)};
 $('rail').onfocusout=later;
 $('railToggle').onclick=()=>expand(!$('rail').classList.contains('open'));
-function renderRail(){const rows=scenarios.filter(s=>!disconnected.has(s.id)).map(s=>{const row=el('div',undefined,'row');row.classList.toggle('selected',s.id===selected);row.style.setProperty('--accent',s.color);const main=button('',()=>{selectScenario(s.id);$('draft').focus()},'scenario');main.title=s.name;main.setAttribute('aria-label',s.name);main.setAttribute('aria-pressed',selected===s.id);main.append(icon(s.icon),el('span',s.name));const more=button('···',e=>showMenu(s,e.currentTarget),'more');more.setAttribute('aria-label','Настройки — '+s.name);row.append(main,more);return row});$('scenarios').replaceChildren(...rows)}
-function hideMenu(){menuId=null;$('menu').hidden=true;later()}
-function showMenu(s,anchor){expand(true);menuId=s.id;const menu=$('menu');menu.replaceChildren();function add(name,fn){menu.append(button(name,()=>{anchor.focus();hideMenu();fn()}))}
- add('Редактировать',()=>editor(s));add('Дублировать',()=>commit([...scenarios,copyOf(s)]));add('Изменить цвет',()=>editor(s,true));add('Экспортировать',()=>download([s]));
- if(defaults(s.id))add('Восстановить стандартные настройки',()=>commit(scenarios.map(x=>x.id===s.id?{...defaults(s.id),createdAt:s.createdAt,updatedAt:stamp()}:x)));
- else add('Удалить',()=>{openSheet('Удалить сценарий?',anchor);$('sheetBody').append(el('p',s.name),actions('Удалить',()=>{if(commit(scenarios.filter(x=>x.id!==s.id))){if(selected===s.id)selected=null;closeSheet();renderChips()}}))});
- menu.hidden=false;const r=anchor.getBoundingClientRect();menu.style.left=Math.max(6,Math.min(innerWidth-menu.offsetWidth-8,r.right-8))+'px';menu.style.top=Math.max(5,Math.min(innerHeight-menu.offsetHeight-8,r.top))+'px';menu.firstChild.focus()}
+function renderRail(){const rows=launchChoices().map(s=>{const row=el('div',undefined,'row');row.classList.toggle('selected',s.id===currentId());row.style.setProperty('--accent',s.color);const main=button('',()=>{selectScenario(s.id);focusComposer()},'scenario');const reason=workflow.get(s.id).unavailable_reasons?.join(' ');main.title=reason?s.name+' · '+reason:s.name;main.setAttribute('aria-label',s.name);main.setAttribute('aria-pressed',selected===s.id);main.append(icon(s.icon),el('span',s.name));row.append(main);return row});$('scenarios').replaceChildren(...rows)}
 let origin,anim,closing=false;
-function openSheet(title,from){origin=from||document.activeElement;closing=false;hideMenu();expand(true);$('sheetTitle').textContent=title;$('sheetBody').replaceChildren();const msg=el('p','','error');msg.id='sheetNotice';msg.setAttribute('role','status');$('sheetBody').append(msg);if(!$('sheet').open)$('sheet').showModal();requestAnimationFrame(()=>morph(false))}
+function openSheet(title,from){origin=from||document.activeElement;closing=false;expand(true);$('sheetTitle').textContent=title;$('sheetBody').replaceChildren();const msg=el('p','','error');msg.id='sheetNotice';msg.setAttribute('role','status');$('sheetBody').append(msg);if(!$('sheet').open)$('sheet').showModal();requestAnimationFrame(()=>morph(false))}
 function morph(back){const sheet=$('sheet');anim?.cancel();const r=sheet.getBoundingClientRect(),a=(origin?.isConnected?origin:$('create')).getBoundingClientRect();const start={transform:'translate('+(a.left+Math.min(a.width,44)/2-r.left-r.width/2)+'px,'+(a.top+a.height/2-r.top-r.height/2)+'px) scale('+Math.min(1,36/r.width)+','+Math.min(1,36/r.height)+')',borderRadius:'50%',opacity:.5},end={transform:'none',borderRadius:'24px',opacity:1};anim=sheet.animate(back?[end,start]:[start,end],{duration:reduced()?0:405,easing:'cubic-bezier(.22,1,.36,1)'});return anim}
 function closeSheet(){if(closing||!$('sheet').open)return;closing=true;morph(true).onfinish=()=>{$('sheet').close();closing=false;origin?.isConnected&&origin.focus();later()}}
 $('dismiss').onclick=closeSheet;$('sheet').oncancel=e=>{e.preventDefault();closeSheet()};
 function actions(label,fn){const box=el('div',undefined,'actions');box.append(button('Отмена',closeSheet,'action'),button(label,fn,'action primary'));return box}
 let gesture=null;
-function unlock(){if($('splash').inert)return;$('splash').inert=true;$('splash').classList.remove('dragging');$('splash').classList.add('opening');setTimeout(()=>{if(!$('splash').inert)return;$('splash').hidden=true;$('work').inert=false;$('draft').focus({preventScroll:true});if(startupIssue)notice(startupIssue)},reduced()?0:700)}
+function unlock(){if($('splash').inert)return;$('splash').inert=true;$('splash').classList.remove('dragging');$('splash').classList.add('opening');setTimeout(()=>{if(!$('splash').inert)return;$('splash').hidden=true;$('work').inert=false;focusComposer();if(startupIssue)notice(startupIssue)},reduced()?0:700)}
 $('enter').onclick=unlock;$('splash').onpointerdown=e=>{gesture=e.clientY};$('splash').onpointermove=e=>{if(gesture===null)return;const d=gesture-e.clientY;if(d>4){$('splash').classList.add('dragging');$('splash').style.setProperty('--drag-y',-Math.min(d,innerHeight*.45)+'px')}};
 window.addEventListener('pointerup',e=>{if(gesture!==null&&gesture-e.clientY>42)unlock();gesture=null;$('splash').classList.remove('dragging');$('splash').style.removeProperty('--drag-y')});
 $('splash').onpointercancel=()=>{gesture=null;$('splash').classList.remove('dragging');$('splash').style.removeProperty('--drag-y')};
 $('home').onclick=()=>{expand(false);$('work').inert=true;$('splash').hidden=false;$('splash').inert=false;requestAnimationFrame(()=>$('splash').classList.remove('opening'));$('enter').focus()};
-document.addEventListener('keydown',e=>{if(!$('splash').inert&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.key!=='Tab'){e.preventDefault();unlock();return}if(e.key==='Escape'&&!$('sheet').open&&!library.open){if(menuId)$('railToggle').focus();hideMenu();if($('history').classList.contains('open'))toggleHistory(false);expand(false)}});
-document.addEventListener('pointerdown',e=>{if(library.open)return;if(!e.target.closest('#menu,.more')&&menuId)hideMenu();if(!e.target.closest('#history')&&$('history').classList.contains('open'))toggleHistory(false);if(!e.target.closest('#rail,#sheet,#menu')&&!$('sheet').open)expand(false)});
+document.addEventListener('keydown',e=>{if(!$('splash').inert&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.key!=='Tab'){e.preventDefault();unlock();return}if(e.key==='Escape'&&!$('sheet').open&&!library.open){if($('history').classList.contains('open'))toggleHistory(false);expand(false)}});
+document.addEventListener('pointerdown',e=>{if(library.open)return;if(!e.target.closest('#history')&&$('history').classList.contains('open'))toggleHistory(false);if(!e.target.closest('#rail,#sheet')&&!$('sheet').open)expand(false)});
 
 
 const shades=[['Серебристый','#A4A7B2'],['Серо-голубой','#8295AC'],['Серо-зелёный','#899D8C'],['Серо-фиолетовый','#968BAA'],['Серо-розовый','#AB929F'],['Серо-бирюзовый','#7E9E9B'],['Серо-коричневый','#A09085'],['Серо-янтарный','#AD987D'],['Серо-графитовый','#848590']];
 function muted(value){const rgb=[1,3,5].map(i=>parseInt(value.slice(i,i+2),16)),avg=rgb.reduce((a,b)=>a+b)/3;return '#'+rgb.map(c=>Math.round(85+.43*avg+.31*(c-avg)).toString(16).padStart(2,'0')).join('')}
-function editor(s,colorFocus=false){const create=!s;const draft=s?{...s,description:s.description||descriptions[s.id]||''}:{id:uid(),name:'',description:'',prompt:'',outputFormat:'',color:shades[0][1],icon:'custom',isBuiltIn:false,createdAt:stamp(),updatedAt:stamp(),jurisdiction:'',sources:''};
- openSheet(create?'Создать сценарий':'Настройки сценария',create?$('create'):document.activeElement);
+function editor(s){const draft={...s,description:s.description||descriptions[s.id]||''};
+ openSheet('Настройки прототипа',document.activeElement);
  const form=el('form',undefined,'fields');$('sheetBody').append(form);
  function field(key,title,placeholder,multi=false,required=false){const l=el('label',title),i=el(multi?'textarea':'input');i.className='field';i.name=key;i.placeholder=placeholder;i.value=draft[key];i.required=required;i.oninput=()=>{draft[key]=i.value;i.setCustomValidity('');preview()};l.append(i);form.append(l);return i}
  const name=field('name','Название сценария','Введите название сценария',false,true);
@@ -85,20 +81,73 @@ function editor(s,colorFocus=false){const create=!s;const draft=s?{...s,descript
  for(const [label,c] of shades){const sw=button('',()=>choose(c),'swatch');sw.title=label;sw.setAttribute('aria-label',label);sw.dataset.color=c;sw.style.background=c;palette.append(sw)}
  custom.oninput=()=>{if(hex(custom.value)){draft.color=muted(custom.value);custom.setCustomValidity('');preview()}else custom.setCustomValidity('Введите HEX-цвет из шести цифр.')};
  field('description','Описание сценария','Назначение сценария');const prompt=field('prompt','Инструкция для ИИ','Опишите, что должен делать ИИ при запуске этого сценария...',true,true);
- if(draft.icon==='law'||draft.sources||draft.jurisdiction){field('jurisdiction','Юрисдикция','Страна или регион');field('sources','Правовые источники','Акты, редакции и проверяемые источники',true)}
+ field('jurisdiction','Юрисдикция','Страна или регион');field('sources','Правовые источники','Акты, редакции и проверяемые источники',true);
  field('outputFormat','Формат результата','Например, таблица замечаний');form.append(el('div','Предварительный просмотр','label'));const sample=el('div',undefined,'preview');form.append(sample);
  function preview(){sample.style.setProperty('--accent',draft.color);sample.replaceChildren(icon(draft.icon),el('span',draft.name||'Название сценария'));for(const sw of palette.children)sw.setAttribute('aria-pressed',sw.dataset.color===draft.color)}
- preview();const controls=actions(create?'Создать сценарий':'Сохранить',()=>{});controls.lastChild.onclick=null;controls.lastChild.type='submit';form.append(controls);form.onsubmit=e=>{e.preventDefault();for(const i of [name,prompt]){if(!i.value.trim()){i.setCustomValidity('Заполните это поле.');i.reportValidity();return}}draft.name=draft.name.trim();draft.updatedAt=stamp();if(commit(create?[...scenarios,draft]:scenarios.map(x=>x.id===draft.id?draft:x)))closeSheet()};(colorFocus?custom:name).focus()}
-$('create').onclick=()=>editor();
+ preview();const controls=actions('Сохранить настройки',()=>{});controls.lastChild.onclick=null;controls.lastChild.type='submit';form.append(controls);form.onsubmit=e=>{e.preventDefault();for(const i of [name,prompt]){if(!i.value.trim()){i.setCustomValidity('Заполните это поле.');i.reportValidity();return}}draft.name=draft.name.trim();draft.updatedAt=stamp();if(commit(scenarios.map(x=>x.id===draft.id?draft:x)))closeSheet()};name.focus();
+ if (workflow.has('summary')) form.append(button('Перенести в сценарий сервера', () => migrateScenario(draft), 'action'));
+}
+
+function migrateScenario(preset) {
+  openSheet('Перенос настроек сценария', origin);
+  const form = el('form', undefined, 'fields');
+  const label = el('label', 'Серверная операция');
+  const select = el('select');
+  const options = ['summary', 'search', 'full_ai'].filter((id) => workflow.get(id)?.available);
+  select.append(...options.map((id) => new Option(modes[id][0], id)));
+  label.append(select);
+  const instruction = [
+    preset.prompt.trim(),
+    preset.outputFormat.trim() && 'Формат результата: ' + preset.outputFormat.trim(),
+    preset.jurisdiction.trim() && 'Юрисдикция: ' + preset.jurisdiction.trim(),
+    preset.sources.trim() && 'Правовые источники: ' + preset.sources.trim(),
+  ].filter(Boolean).join('\n\n');
+  const titleLabel = el('label', 'Название');
+  const title = el('input');
+  title.value = preset.name;
+  title.required = true;
+  title.maxLength = 100;
+  titleLabel.append(title);
+  const instructionLabel = el('label', 'Инструкция');
+  const text = el('textarea');
+  text.value = instruction;
+  text.maxLength = 1800;
+  text.required = true;
+  instructionLabel.append(text);
+  const controls = actions('Сохранить на сервере', () => {});
+  const submit = controls.lastChild;
+  submit.type = 'submit';
+  form.append(label, titleLabel, instructionLabel, controls);
+  $('sheetBody').append(form);
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (text.value.trim().length > 1800) { notice('Сократите инструкцию до 1800 символов.'); return; }
+    submit.disabled = true;
+    try {
+      const spec = workflow.get(select.value);
+      await saveScenario({
+        title: title.value, description: preset.description.slice(0, 500), instruction: text.value,
+        operations: [{ id: select.value }], formats: spec.draft.formats, icon: spec.draft.icon, color: spec.draft.color,
+      });
+      await loadWorkflow();
+      closeSheet();
+    } catch (error) {
+      notice(error.message);
+    } finally {
+      submit.disabled = false;
+    }
+  };
+}
+$('create').onclick=()=>{location.href='/workspace.html#/scenarios'};
 $('exp').onclick=()=>{openSheet('Экспорт сценариев',$('exp'));const choices=[],box=$('sheetBody'),all=el('input');all.type='checkbox';all.checked=true;const label=el('label','Выбрать все','choice');label.prepend(all);box.append(label);all.onchange=()=>choices.forEach(([c])=>c.checked=all.checked);
- for(const s of scenarios){const l=el('label',s.name,'choice'),c=el('input');c.type='checkbox';c.checked=true;c.onchange=()=>{all.checked=choices.every(([i])=>i.checked);all.indeterminate=!all.checked&&choices.some(([i])=>i.checked)};l.prepend(c);box.append(l);choices.push([c,s])}
+ for(const s of scenarios.filter(({ id }) => !workflow.has(id))){const l=el('label',s.name,'choice'),c=el('input');c.type='checkbox';c.checked=true;c.onchange=()=>{all.checked=choices.every(([i])=>i.checked);all.indeterminate=!all.checked&&choices.some(([i])=>i.checked)};l.prepend(c);box.append(l);choices.push([c,s])}
  box.append(actions('Экспортировать',()=>{const list=choices.filter(([c])=>c.checked).map(([,s])=>s);if(!list.length)return notice('Выберите хотя бы один сценарий.');download(list);closeSheet()}))};
 $('imp').onclick=()=>{openSheet('Импорт сценариев',$('imp'));const file=el('input');file.type='file';file.accept='.json,application/json';file.hidden=true;const zone=button('Выберите JSON-файл или перетащите его сюда',()=>file.click(),'dropzone');$('sheetBody').append(zone,file);
  async function read(f){try{if(!f||f.size>8*1024*1024)throw Error('Выберите JSON-файл размером до 8 МБ.');const raw=await f.text();let data;try{data=JSON.parse(raw.replace(/^\uFEFF/,''))}catch{throw Error('Файл содержит некорректный JSON.')}const items=validate(data);if(zone.isConnected&&$('sheet').open)review(items)}catch(err){notice(err.message)}}
  file.onchange=()=>read(file.files[0]);zone.ondragover=e=>{e.preventDefault();zone.classList.add('over')};zone.ondragleave=()=>zone.classList.remove('over');zone.ondrop=e=>{e.preventDefault();zone.classList.remove('over');read(e.dataTransfer.files[0])}};
 function review(items){const box=$('sheetBody');box.replaceChildren(el('p','Найдено сценариев: '+items.length));const note=el('p','','error');note.id='sheetNotice';note.setAttribute('role','status');box.append(note);
  const choices=items.map(s=>{const row=el('div',undefined,'importItem'),title=el('strong',s.name);title.style.color=s.color;row.append(title,el('p',s.prompt));const conflict=scenarios.some(x=>x.id===s.id);const select=el('select');if(conflict){row.append(el('p','Совпадает идентификатор существующего сценария.'));for(const [v,t] of [['skip','Пропустить'],['copy','Создать копию'],['replace','Заменить существующий']])select.add(new Option(t,v));select.setAttribute('aria-label','Конфликт — '+s.name);row.append(select)}box.append(row);return {s,select,conflict}});
- box.append(actions('Импортировать',()=>{const next=[...scenarios];for(const {s,select,conflict} of choices){if(!conflict)next.push({...s,isBuiltIn:false});else if(select.value==='copy')next.push(copyOf(s));else if(select.value==='replace'){const idx=next.findIndex(x=>x.id===s.id);next[idx]={...s,isBuiltIn:!!defaults(s.id),updatedAt:stamp()}}}if(commit(next))closeSheet()}))}
+ box.append(actions('Импортировать',()=>{const next=[...scenarios];for(const {s,select,conflict} of choices){if(!conflict)next.push({...s,isBuiltIn:false});else if(select.value==='copy')next.push(copyOf(s));else if(select.value==='replace'&&!workflow.has(s.id)){const idx=next.findIndex(x=>x.id===s.id);next[idx]={...s,isBuiltIn:!!defaults(s.id),updatedAt:stamp()}}}if(commit(next))closeSheet()}))}
 
 
 const connectionKey = 'dokozavr.disconnected.v1';
@@ -125,11 +174,18 @@ function syncConnected() {
 function libraryRow(s) {
   const row = el('div', undefined, 'catalog-row');
   row.style.setProperty('--accent', s.color);
-  const detail = button('', () => editor(s), 'catalog-detail');
+  const live = workflow.get(s.id);
+  const detail = button('', () => {
+    if (!live) { editor(s); return; }
+    closeLibrary();
+    selectScenario(s.id);
+  }, 'catalog-detail');
   const tile = el('span', undefined, 'icon-tile');
   tile.append(icon(s.icon));
   const copy = el('span', undefined, 'catalog-copy');
   copy.append(el('strong', s.name), el('span', s.description || descriptions[s.id] || ''));
+  if (!live) copy.append(el('span', 'Сохранённые настройки прототипа · запуск недоступен'));
+  else if (!live.available) copy.append(el('span', live.unavailable_reasons.join(' ')));
   detail.append(tile, copy);
   const toggle = el('input');
   toggle.type = 'checkbox';
@@ -145,15 +201,21 @@ function libraryRow(s) {
       syncConnected();
     } catch { toggle.checked = !toggle.checked; notice('Не удалось сохранить подключение.'); }
   };
-  row.append(detail, toggle);
+  row.append(detail);
+  if (live) row.append(toggle);
   return row;
 }
 function renderLibrary() {
   const query = $('libraryQuery').value.trim().toLocaleLowerCase('ru');
   const list = $('catalogList');
   list.replaceChildren();
-  for (const [builtIn, title] of [[true, 'Встроенные'], [false, 'Кастомные']]) {
-    const group = scenarios.filter(s => s.isBuiltIn === builtIn);
+  for (const [include, title] of [
+    [s => workflow.has(s.id) && s.isBuiltIn, 'Встроенные'],
+    [s => workflow.has(s.id) && !s.isBuiltIn, 'Пользовательские'],
+    [s => !workflow.has(s.id) && !s.isBuiltIn, 'Настройки прототипа'],
+  ]) {
+    const group = scenarios.filter(include);
+    if (!group.length) continue;
     const matches = group.filter(s => [s.name, s.description || descriptions[s.id] || ''].join(' ').toLocaleLowerCase('ru').includes(query));
     if (query && !matches.length) continue;
     const section = el('section');
@@ -161,7 +223,6 @@ function renderLibrary() {
     const grid = el('div', undefined, 'catalog-grid');
     grid.append(...matches.map(libraryRow));
     section.append(grid);
-    if (!builtIn && !group.length) section.append(el('p', 'В вашей библиотеке пока нет кастомных сценариев', 'catalog-empty'));
     list.append(section);
   }
   if (!list.childElementCount) list.append(el('p', 'По вашему запросу ничего не найдено.', 'catalog-empty'));
@@ -184,7 +245,7 @@ function animateLibrary(closing) {
 function openLibrary() {
   if (library.open) return;
   toggleHistory(false);
-  hideMenu();
+
   $('libraryQuery').value = '';
   $('libraryNotice').textContent = '';
   renderLibrary();
@@ -267,6 +328,18 @@ try{room=sessionStorage.getItem(activeKey)||room;for(let i=0;i<localStorage.leng
 function addMessage(text,role,title='',color='',extra={}){const m={text,role,title,color,...extra,room,at:Date.now()},k=messagePrefix+uid();entries.set(k,m);try{localStorage.setItem(k,JSON.stringify(m));sessionStorage.setItem(activeKey,room)}catch{notice('Сообщение доступно только до закрытия страницы.')}renderThread();renderRooms()}
 const formattedReplies = new Set();
 
+function renderMarkdown(text) {
+  const body = el('div', text, 'dokozavr-markdown');
+  import('./dokozavr-markdown.jsx').then(({ mountMarkdown }) => {
+    if (!body.isConnected) return;
+    const log = $('log');
+    const atEnd = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
+    formattedReplies.add(mountMarkdown(body, text));
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  }).catch(() => { body.style.whiteSpace = 'pre-wrap'; });
+  return body;
+}
+
 function renderThread() {
   const log = $('log');
   for (const dispose of formattedReplies) dispose();
@@ -285,24 +358,22 @@ function renderThread() {
         heading.style.color = hex(section.color) ? section.color : '#bcb9c9';
         node.append(heading, el('p', section.text));
       }
-    } else if (m.result || (m.generalChat && m.role === 'assistant')) {
-      const body = el('div', m.text, 'dokozavr-markdown');
-      node.append(body);
-      import('./dokozavr-markdown.jsx').then(({ mountMarkdown }) => {
-        if (!body.isConnected) return;
-        const atEnd = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
-        formattedReplies.add(mountMarkdown(body, m.text));
-        if (atEnd) log.scrollTop = log.scrollHeight;
-      }).catch(() => { body.style.whiteSpace = 'pre-wrap'; });
-    } else {
+    } else if ((!m.request && m.result) || (m.generalChat && m.role === 'assistant')) {
+      node.append(renderMarkdown(m.text));
+    } else if (!m.result) {
       node.append(document.createTextNode(m.text));
     }
     const map = readLogicMap(m.logicMap);
     if (map) node.append(logicMapView(map));
-    if (m.result) node.append(resultDetails(m.result, m.request));
+    if (m.result) node.append(renderResult(m.result, m.request, m.runState, modelAvailable ? sendExcerpt : null, renderMarkdown, m.documentNames));
+    if (m.libraryResult) node.append(renderLibraryResult(m.libraryResult, attachSearchResult));
     return node;
   }));
   log.scrollTop = log.scrollHeight;
+  const last = log.lastElementChild;
+  if (last?.classList.contains('reply') && last.offsetHeight > log.clientHeight) {
+    log.scrollTop += last.getBoundingClientRect().top - log.getBoundingClientRect().top;
+  }
 }
 function renderRooms(){const rooms=new Map();for(const m of [...entries.values()].sort((a,b)=>a.at-b.at)){const first=rooms.get(m.room);rooms.set(m.room,{title:first?.title||m.text,at:m.at})}
  $('rooms').replaceChildren(...[...rooms].sort((a,b)=>b[1].at-a[1].at).map(([id,item])=>{const b=button(item.title.slice(0,82),()=>switchRoom(id));b.append(el('small',new Date(item.at).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})));b.setAttribute('aria-current',room===id);return b}));if(!rooms.size)$('rooms').textContent='Пока нет сохранённых чатов.'}
@@ -310,111 +381,256 @@ function toggleHistory(open){$('history').classList.toggle('open',open);$('histo
 $('historyToggle').onclick=()=>toggleHistory(!$('history').classList.contains('open'));let clearingChat=false;
 $('fresh').onclick=async()=>{
  if(clearingChat||busy||loading)return;
- clearingChat=true;hideMenu();toggleHistory(false);expand(false);
+ clearingChat=true;toggleHistory(false);expand(false);
  if(!reduced() && $('log').childElementCount){
    await $('log').animate([{opacity:1},{opacity:0}],{duration:150,easing:'ease-out'}).finished;
  }
  switchRoom(uid());clearingChat=false;
 };
-function switchRoom(id){if(loading||busy){notice('Дождитесь завершения операции.');return}drafts.set(room,{text:$('draft').value,documents,mentionIds,impact,selected});room=id;try{sessionStorage.setItem(activeKey,id)}catch{}const saved=drafts.get(id);$('draft').value=saved?.text||'';documents=saved?.documents??[];mentionIds=saved?.mentionIds??[];impact=saved?.impact??{};hidePicker();selected=disconnected.has(saved?.selected)?null:(saved?.selected||null);toggleHistory(false);renderThread();renderRail();renderChips();$('draft').focus()}
+function switchRoom(id){if(loading||busy){notice('Дождитесь завершения операции.');return}drafts.set(room,{text:$('draft').value,documents,mentionIds,impact,selected,summaryFormat,attachmentIssues});room=id;try{sessionStorage.setItem(activeKey,id)}catch{}const saved=drafts.get(id);$('draft').value=saved?.text||'';documents=saved?.documents??[];mentionIds=saved?.mentionIds??[];impact=saved?.impact??{};summaryFormat=saved?.summaryFormat||'overview';attachmentIssues=saved?.attachmentIssues||[];hidePicker();selected=disconnected.has(saved?.selected)?null:(saved?.selected||null);toggleHistory(false);renderThread();renderRail();renderChips();refreshRecognition();focusComposer()}
 window.addEventListener('storage',e=>{if(e.key===null)entries.clear();else if(e.key.startsWith(messagePrefix)){if(e.newValue)ingest(e.key,e.newValue);else entries.delete(e.key)}else return;renderThread();renderRooms()});
 
 const editorInput = $('draft');
 const picker = $('composer-picker');
 const documentLimit = 20;
 const workflow = new Map();
-const legacyOperations = { all: 'full_ai', spell: 'spelling', links: 'package', logic: 'full_ai' };
-const roleLabels = {
-  old_revision_id: 'Старая редакция',
-  new_revision_id: 'Новая редакция',
-  instruction_id: 'Связанная инструкция',
+const modes = {
+  search: ['Поиск', 'Номер документа или вопрос', 'Поиск по библиотеке или прикреплённым PDF, DOCX и XLSX.', 'Найти'],
+  summary: ['Сводка', 'Уточнение (необязательно)', 'Прикрепите PDF, DOCX или XLSX.', 'Собрать сводку'],
+  package: ['Проверка комплекта', '', 'Прикрепите PDF акта и приложений. Проверка выполняется локально.', 'Проверить комплект'],
+  change_impact: ['Сверка срока', '', 'Прикрепите три PDF и назначьте роли. Сравнение выполняется локально.', 'Сверить срок'],
+  consultation: ['Консультация', 'Вопрос', 'Прикрепите документы для поиска по ним или задайте публичный вопрос для веб-поиска DeepSeek.', 'Получить консультацию'],
+  spelling: ['Орфография', '', 'Прикрепите PDF с исходным текстовым слоем. Проверка выполняется локально.', 'Проверить орфографию'],
+  full_ai: ['Полная ИИ-проверка', 'Уточнение (необязательно)', 'Выберите один PDF. Перед запуском подтвердите отправку его текста в DeepSeek.', 'Проверить с DeepSeek'],
 };
-let pickerMode = null;
+const formatsLabel = (formats) => formats.map((format) => format.toUpperCase()).join(', ');
+let pickerMode = null, summaryFormat = 'overview', attachmentIssues = [];
+let catalogIssue = 'Загружаю каталог сценариев…', modelAvailable = false, modelIssue = '';
+let recognition = new Map(), recognitionIssue = '', recognitionTimer;
 
-function currentScenario() {
-  return scenarios.find(({ id }) => id === selected);
-}
+const launchChoices = () => scenarios.filter(({ id }) => workflow.has(id) && !disconnected.has(id));
+const currentId = () => workflow.has(selected) ? selected : 'search';
+const currentScenario = () => scenarios.find(({ id }) => id === currentId() && workflow.has(id));
+const mode = () => modes[currentId()] || ['', 'Уточнение (необязательно)', currentScenario()?.description, 'Запустить сценарий'];
+const roleValues = () => impactRoles.map(([key]) => impact[key]);
+const accepts = (doc) => workflow.get(currentId())?.draft.formats.includes(doc.format);
+const scope = () => {
+  const ids = currentId() === 'change_impact' ? roleValues() : mentionIds;
+  return documents.filter(({ id }) => !ids.length || ids.includes(id));
+};
 
 function selectScenario(id) {
-  if (busy || loading) return;
+  if (busy || loading || (id && !workflow.has(id))) return;
   selected = id;
-  impact = {};
+  attachmentIssues = [];
+  if (id === 'change_impact') mentionIds = [];
   hidePicker();
   renderRail();
   renderChips();
+  refreshRecognition();
+}
+
+function focusComposer() {
+  const target = editorInput.hidden ? $('scenario-options').querySelector('select') || $('attach') : editorInput;
+  target.focus({ preventScroll: true });
 }
 
 async function loadWorkflow() {
   try {
     const catalog = await loadCatalog();
+    const custom = await loadCustom().catch((error) => { notice(error.message); return []; });
+    const definitions = new Map(catalog.operations.map((entry) => [entry.id, entry]));
+    modelAvailable = catalog.wizard === 'available';
+    modelIssue = catalog.wizard_unavailable_reason;
+    const entries = [...catalog.builtins, ...custom.map(({ id, ...draft }) => {
+      const operations = draft.operations.map((operation) => definitions.get(operation.id));
+      const unavailable = operations.filter((operation) => !operation?.available);
+      return {
+        id, draft, operations, available: !unavailable.length,
+        unavailable_reasons: unavailable.map((operation) => operation?.unavailable_reason || 'Операция недоступна.'),
+        min_documents: 1, max_documents: documentLimit,
+      };
+    })];
     const colors = { blue: '#8295ac', teal: '#7e9e9b', green: '#8fae8c', amber: '#ad987d', violet: '#968baa' };
-    const icons = { search: 'links', summary: 'logic', package: 'links', spellcheck: 'spell', scan: 'all' };
-    const known = new Map();
-    for (const entry of catalog.builtins) {
+    const icons = { search: 'search', summary: 'logic', package: 'links', spellcheck: 'spell', scan: 'all' };
+    const known = entries.map((entry) => {
       const { id, draft } = entry;
       workflow.set(id, entry);
-      known.set(id, {
-        id, name: draft.title, description: draft.description, prompt: draft.instruction || draft.description,
+      return {
+        id, name: modes[id]?.[0] || draft.title, description: draft.description, prompt: draft.instruction,
         outputFormat: '', color: colors[draft.color] || '#a4a7b2', icon: icons[draft.icon] || 'custom',
-        isBuiltIn: true, createdAt: stamp(), updatedAt: stamp(), jurisdiction: '', sources: '',
-      });
-    }
-    scenarios = [...known.values(), ...scenarios.filter(({ id }) => !known.has(id))];
-    renderRail();
-    if (library.open) renderLibrary();
+        isBuiltIn: Boolean(modes[id]), createdAt: stamp(), updatedAt: stamp(), jurisdiction: '', sources: '',
+      };
+    });
+    scenarios = [...known, ...scenarios.filter(({ id }) => !workflow.has(id))];
+    catalogIssue = '';
   } catch (error) {
-    startupIssue ||= error.message;
-    if (!$('work').inert) notice(error.message);
+    catalogIssue = error.message || 'Каталог сценариев недоступен. Обновите страницу.';
   }
+  renderRail();
+  renderChips();
+  renderThread();
+  if (library.open) renderLibrary();
+}
+
+function inputIssue() {
+  const id = currentId();
+  const spec = workflow.get(id);
+  if (!spec) return catalogIssue;
+  if (!spec.available) return spec.unavailable_reasons.join(' ') || 'Сценарий недоступен.';
+  const text = editorInput.hidden ? '' : editorInput.value.trim();
+  if (id === 'search' && !text) return 'Введите номер документа или вопрос.';
+  if (id === 'search' && !documents.length && text.length > 400) return 'Для поиска по библиотеке сократите запрос до 400 символов.';
+  if (id === 'consultation' && !documents.length && !modelAvailable) return modelIssue || 'Веб-поиск DeepSeek недоступен.';
+  if (id === 'consultation' && !text) return 'Введите вопрос.';
+  if (id === 'consultation' && !documents.length) {
+    if (text.length > 1000 || text.includes('@')) return 'Введите публичный вопрос до 1000 символов без упоминаний @.';
+  }
+  const eligible = scope().filter(accepts);
+  if (id === 'change_impact') {
+    const roles = roleValues();
+    if (new Set(roles).size !== 3 || !roles.every((value) => eligible.some(({ id }) => id === value))) {
+      return 'Выберите три разных PDF по ролям.';
+    }
+    return '';
+  }
+  if (!(id === 'search' && !documents.length) && eligible.length < spec.min_documents) {
+    return 'Прикрепите ' + formatsLabel(spec.draft.formats) + ' для этого сценария.';
+  }
+  for (const operation of spec.operations) {
+    const count = eligible.filter(({ format }) => operation.formats.includes(format)).length;
+    if (count > operation.max_documents) return 'Оставьте один PDF в области запуска. Можно выбрать его через @.';
+    if (count < operation.min_documents && id !== 'search') return 'Для «' + operation.title + '» нужны ' + formatsLabel(operation.formats) + '.';
+  }
+  return '';
 }
 
 function sizeInput() {
   $('fresh').disabled = loading || busy;
   editorInput.style.height = 'auto';
-  editorInput.style.height = Math.min(120, editorInput.scrollHeight) + 'px';
-  $('send').disabled = loading || busy || !(editorInput.value.trim() || documents.length);
-  $('attach').disabled = loading || busy;
+  if (!editorInput.hidden) editorInput.style.height = Math.min(120, editorInput.scrollHeight) + 'px';
+  const issue = inputIssue();
+  $('scenario-issue').textContent = phase || issue;
+  $('send').disabled = loading || busy || Boolean(issue);
+  $('attach').disabled = loading || busy || !workflow.has(currentId());
+  $('quick-scenario').disabled = loading || busy;
+}
+
+function renderOptions() {
+  const container = $('scenario-options');
+  container.replaceChildren();
+  if (currentId() === 'summary') {
+    const label = el('label', 'Формат сводки');
+    const select = el('select');
+    select.append(new Option('Обзор', 'overview'), new Option('Таблица поручений', 'tasks'));
+    select.value = summaryFormat;
+    select.onchange = () => {
+      summaryFormat = select.value;
+      $('scenario-hint').textContent = summaryHint();
+    };
+    select.disabled = busy || loading;
+    label.append(select);
+    container.append(label);
+  } else if (currentId() === 'change_impact') {
+    const pdfs = documents.filter(accepts);
+    for (const [key, title] of impactRoles) {
+      const label = el('label', title);
+      const select = el('select');
+      select.append(new Option('Выберите PDF', ''), ...pdfs.map((doc) => new Option(documentLabel(doc), doc.id)));
+      select.value = impact[key] || '';
+      select.disabled = loading || busy;
+      select.onchange = () => { impact = { ...impact, [key]: select.value }; sizeInput(); };
+      label.append(select);
+      container.append(label);
+    }
+  }
+}
+
+function summaryHint() {
+  if (summaryFormat !== 'tasks') return mode()[2];
+  return modelAvailable
+    ? 'Прикрепите PDF, DOCX или XLSX. После локального отбора подтвердите выдержки для таблицы DeepSeek.'
+    : 'Прикрепите PDF, DOCX или XLSX. DeepSeek недоступен. Будут показаны локальные выдержки.';
 }
 
 function renderChips() {
+  const [, label, hint, action] = mode();
+  const id = currentId();
+  const spec = workflow.get(id);
+  $('scenario-title').textContent = currentScenario()?.name || modes.search[0];
+  $('scenario-hint').textContent = id === 'summary' ? summaryHint() : hint || '';
+  $('draft-label').textContent = label;
+  $('draft-label').hidden = editorInput.hidden = !label;
+  editorInput.placeholder = id === 'search' ? 'Например, №655 · $ сценарий · @ документ' : '';
+  $('send').lastElementChild.textContent = action;
+  $('attach').lastElementChild.textContent = spec?.draft.formats.length === 1 ? 'Прикрепить PDF' : 'Прикрепить файлы';
+  renderOptions();
+  renderFiles();
+  sizeInput();
+}
+
+function renderFiles() {
   const box = $('chips');
   box.replaceChildren();
-  function chip(name, key, color, remove) {
-    const pill = el('div', undefined, 'chip');
-    pill.style.setProperty('--accent', color);
-    pill.append(icon(key), el('span', name));
-    const close = button('×', remove);
-    close.disabled = busy || loading;
-    close.setAttribute('aria-label', 'Убрать — ' + name);
-    pill.append(close);
-    box.append(pill);
-  }
-  const scenario = currentScenario();
-  if (scenario) chip('$' + scenario.name, scenario.icon, scenario.color, () => selectScenario(null));
+  const id = currentId();
   for (const doc of documents) {
-    chip(documentLabel(doc), 'clip', '#b4b1bf', () => {
-      documents = documents.filter(({ id }) => id !== doc.id);
-      mentionIds = mentionIds.filter((id) => id !== doc.id);
+    const row = el('div', undefined, 'chip');
+    const name = documentLabel(doc);
+    row.append(icon('clip'), el('span', (mentionIds.includes(doc.id) ? '@' : '') + name));
+    const status = !accepts(doc) ? 'Будет пропущен · формат не поддерживается'
+      : doc.reason || (doc.format === 'pdf' && ['package', 'change_impact'].includes(id)
+        ? recognition.get(doc.id) || recognitionIssue || 'Уточняю состояние OCR…'
+        : mentionIds.length && !mentionIds.includes(doc.id) ? 'Вне области запуска' : '');
+    if (status) row.append(el('small', status));
+    const close = button('×', () => {
+      documents = documents.filter((item) => item.id !== doc.id);
+      mentionIds = mentionIds.filter((value) => value !== doc.id);
+      impact = Object.fromEntries(Object.entries(impact).filter(([, value]) => value !== doc.id));
       renderChips();
     });
-    if (mentionIds.includes(doc.id)) {
-      chip('@' + doc.title, 'clip', '#d5c0ff', () => {
-        mentionIds = mentionIds.filter((id) => id !== doc.id);
-        renderChips();
-      });
+    close.disabled = busy || loading;
+    close.setAttribute('aria-label', 'Убрать — ' + name);
+    row.append(close);
+    box.append(row);
+  }
+  if (mentionIds.length) {
+    const clear = button('Сбросить выбор @', () => { mentionIds = []; renderChips(); }, 'scope-reset');
+    clear.disabled = busy || loading;
+    box.append(clear);
+  }
+  for (const issue of attachmentIssues) box.append(el('p', issue, 'attachment-issue'));
+}
+
+async function refreshRecognition() {
+  clearTimeout(recognitionTimer);
+  const ids = documents.filter(({ format }) => format === 'pdf').map(({ id }) => id);
+  if (!ids.length || !['package', 'change_impact'].includes(currentId())) return;
+  try {
+    const [libraryCards, status] = await Promise.all([loadLibrary(), loadRecognition()]);
+    recognitionIssue = '';
+    const cards = new Map(libraryCards.map((doc) => [doc.id, doc]));
+    const active = ids.filter((id) => id === status.active_id || status.queued_ids.includes(id));
+    for (const id of ids) {
+      const card = cards.get(id);
+      const reason = status.errors[id];
+      const recognized = card?.indexed_pages.length;
+      recognition.set(id, id === status.active_id ? 'Распознаю PDF…' : active.includes(id) ? 'В очереди на OCR'
+        : reason ? 'Ошибка OCR · ' + reason
+        : card?.ocr_status === 'indexed' ? 'OCR · страниц с текстом: ' + recognized + ' из ' + card.ocr_processed_pages + ' обработанных'
+        : card?.ocr_status === 'no_text' ? 'OCR не нашёл текст' : 'OCR ещё не выполнен');
     }
+    if (active.length) recognitionTimer = setTimeout(refreshRecognition, 1500);
+  } catch {
+    recognitionIssue = 'Состояние OCR недоступно';
   }
-  if (phase) {
-    const status = el('span', phase, 'chip busy');
-    status.setAttribute('role', 'status');
-    box.append(status);
-  }
-  sizeInput();
+  renderFiles();
 }
 
 function documentLabel(doc) {
   const title = doc.title || doc.id;
-  return title.toLowerCase().endsWith('.' + doc.format) ? title : title + '.' + doc.format;
+  const filename = title.toLowerCase().endsWith('.' + doc.format) ? title : title + '.' + doc.format;
+  const copies = documents.filter((item) => item.title === doc.title && item.format === doc.format);
+  return copies.length > 1 ? filename + ' · ' + (copies.findIndex(({ id }) => id === doc.id) + 1) : filename;
 }
 
 function hidePicker() {
@@ -429,28 +645,37 @@ function showPicker(mode, title) {
 }
 
 function activeToken() {
+  if (editorInput.hidden) return null;
   const end = editorInput.selectionStart;
   const match = /(?:^|\s)([$@])([^\s$@]*)$/u.exec(editorInput.value.slice(0, end));
   return match && { kind: match[1], query: match[2], start: end - match[1].length - match[2].length, end };
 }
+
+$('quick-scenario').onclick = () => {
+  if (pickerMode === 'token') { hidePicker(); return; }
+  showSuggestions({ kind: '$', query: '' });
+  picker.querySelector('button')?.focus();
+};
 
 function showSuggestions(token) {
   const isScenario = token.kind === '$';
   const query = token.query.toLocaleLowerCase('ru');
   showPicker('token', isScenario ? 'Выбрать сценарий' : 'Упомянуть документ');
   const options = isScenario
-    ? scenarios.filter(({ id }) => !disconnected.has(id))
-    : documents;
-  for (const item of options.filter((item) => (item.name || item.title).toLocaleLowerCase('ru').includes(query))) {
-    picker.append(button(token.kind + (item.name || documentLabel(item)), () => {
-      editorInput.setRangeText('', token.start, token.end, 'end');
+    ? launchChoices()
+    : documents.filter(accepts);
+  for (const item of options.filter((item) => [item.name || item.title, workflow.get(item.id)?.draft.title]
+    .some((label) => label?.toLocaleLowerCase('ru').includes(query)))) {
+    const reason = isScenario && workflow.get(item.id)?.unavailable_reasons?.join(' ');
+    picker.append(button(token.kind + (item.name || documentLabel(item)) + (reason ? ' · ' + reason : ''), () => {
+      if (token.start != null) editorInput.setRangeText('', token.start, token.end, 'end');
       if (isScenario) selectScenario(item.id);
       else {
         mentionIds = [...new Set([...mentionIds, item.id])];
         hidePicker();
         renderChips();
       }
-      editorInput.focus();
+      focusComposer();
     }));
   }
   if (picker.childElementCount === 1) {
@@ -468,12 +693,11 @@ function updateSuggestions() {
 
 async function addDocuments(tasks) {
   const available = documentLimit - documents.length;
-  if (!available) { notice('Можно прикрепить до 20 документов.'); return; }
   hidePicker();
   loading = true;
   phase = 'Прикрепляю документы…';
   renderChips();
-  const problems = [];
+  attachmentIssues = [];
   try {
     for (const task of tasks.slice(0, available)) {
       try {
@@ -481,23 +705,25 @@ async function addDocuments(tasks) {
         documents = [...documents.filter(({ id }) => id !== doc.id), doc];
         if (task.recognize && doc.version) await queueRecognition(doc.id);
       } catch (error) {
-        problems.push(error.message);
+        attachmentIssues.push((task.name ? task.name + ' · ' : '') + error.message);
       }
     }
-    if (tasks.length > available) problems.push('Можно прикрепить до 20 документов.');
-    if (problems.length) notice(problems.join(' '));
+    for (const task of tasks.slice(available)) attachmentIssues.push(task.name + ' · пропущен, достигнут лимит в 20 файлов.');
   } finally {
     loading = false;
     phase = '';
     renderChips();
-    editorInput.focus();
+    refreshRecognition();
+    focusComposer();
   }
 }
 
 $('attach').onclick = async () => {
   if (pickerMode === 'attach') { hidePicker(); return; }
   showPicker('attach', 'Прикрепить документ');
-  const fromDisk = button('Загрузить PDF, DOCX или XLSX', () => $('doc').click());
+  const formats = workflow.get(currentId()).draft.formats;
+  $('doc').accept = formats.map((format) => '.' + format).join(',');
+  const fromDisk = button('Загрузить ' + formatsLabel(formats), () => $('doc').click());
   const search = el('input');
   search.type = 'search';
   search.placeholder = 'Найти ранее загруженный PDF';
@@ -507,6 +733,7 @@ $('attach').onclick = async () => {
   picker.append(fromDisk, search, matches);
   try {
     const library = await loadLibrary();
+    if (!matches.isConnected || pickerMode !== 'attach') return;
     function find() {
       const query = search.value.trim().toLocaleLowerCase('ru');
       const found = library
@@ -514,6 +741,7 @@ $('attach').onclick = async () => {
           && (doc.title || doc.id).toLocaleLowerCase('ru').includes(query))
         .slice(0, 20);
       matches.replaceChildren(...found.map((doc) => button(doc.title || doc.id, () => addDocuments([{
+        name: doc.title || doc.id,
         load: () => getDocument(doc.id),
         recognize: doc.ocr_status === 'not_indexed',
       }]))));
@@ -529,7 +757,17 @@ $('attach').onclick = async () => {
 $('doc').onchange = () => {
   const files = Array.from($('doc').files);
   $('doc').value = '';
-  if (files.length) addDocuments(files.map((file) => ({ load: () => upload(file) })));
+  if (!files.length) return;
+  const formats = workflow.get(currentId()).draft.formats;
+  addDocuments(files.map((file) => ({
+    name: file.name,
+    load: () => {
+      if (!formats.includes(file.name.split('.').at(-1).toLowerCase())) {
+        throw new Error('Файл пропущен. Для сценария подходят ' + formatsLabel(formats) + '.');
+      }
+      return upload(file);
+    },
+  })));
 };
 
 editorInput.oninput = updateSuggestions;
@@ -549,84 +787,24 @@ editorInput.onkeydown = (event) => {
   }
 };
 picker.onkeydown = (event) => {
-  if (event.key === 'Escape') { event.preventDefault(); hidePicker(); editorInput.focus(); return; }
+  if (event.key === 'Escape') { event.preventDefault(); hidePicker(); focusComposer(); return; }
   if (pickerMode !== 'token' || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
   event.preventDefault();
   const buttons = [...picker.querySelectorAll('button')];
   const next = buttons.indexOf(document.activeElement) + (event.key === 'ArrowDown' ? 1 : -1);
-  (buttons[next] || editorInput).focus();
+  if (buttons[next]) buttons[next].focus(); else focusComposer();
 };
 document.addEventListener('pointerdown', (event) => {
   if (pickerMode && !picker.contains(event.target) && !$('composer').contains(event.target)) hidePicker();
 });
 $('composer').onsubmit = (event) => { event.preventDefault(); run(); };
 
-function chooseRoles() {
-  showPicker('roles', 'Назначьте роли трём PDF');
-  const pdfs = documents.filter(({ format }) => format === 'pdf');
-  const controls = Object.entries(roleLabels).map(([key, title]) => {
-    const label = el('label', title);
-    const input = el('select');
-    input.append(new Option('Выберите PDF', ''), ...pdfs.map((doc) => new Option(documentLabel(doc), doc.id)));
-    input.value = impact[key] || '';
-    label.append(input);
-    picker.append(label);
-    return [key, input];
-  });
-  picker.append(button('Проверить изменение', () => {
-    impact = Object.fromEntries(controls.map(([key, input]) => [key, input.value]));
-    const picks = Object.values(impact);
-    if (picks.includes('') || new Set(picks).size !== 3) { notice('Выберите три разных PDF.'); return; }
-    hidePicker();
-    run();
-  }));
-  controls[0][1].focus();
-}
-
-function resultDetails(result, request) {
-  const details = el('details', undefined, 'dokozavr-sources');
-  const sources = [...(result.sources || []), ...(result.web_sources || [])];
-  const issues = [...(result.errors || []), ...(result.limitations || [])];
-  if (!sources.length && !issues.length) return details;
-  details.append(el('summary', 'Источники и ограничения' + (sources.length ? ' · ' + sources.length : '')));
-  const list = el('ul');
-  for (const source of sources) {
-    const item = el('li');
-    const title = (source.title || 'Источник') + (source.location?.page ? ' · стр. ' + source.location.page : '');
-    const url = source.original_url || source.pdf_url || source.url;
-    const link = safeSource(url, Boolean(source.url));
-    if (link) {
-      link.textContent = title;
-      item.append(link);
-    } else item.append(el('span', title));
-    if (source.quote) item.append(el('blockquote', source.quote));
-    if (source.quote && request && /^[a-f0-9]{64}$/.test(source.id) && !request.permissions?.allow_model
-      && !request.permissions?.allow_web && ['search', 'summary', 'consultation'].includes(request.scenario_id)) {
-      item.append(button('Отправить выдержку в DeepSeek', () => sendExcerpt(source, request)));
-    }
-    list.append(item);
-  }
-  for (const issue of issues) if (issue.message) list.append(el('li', issue.message));
-  details.append(list);
-  return details;
-}
-
-function safeSource(value, web) {
-  if (typeof value !== 'string') return null;
-  try {
-    const url = new URL(value, location.origin);
-    if (web ? !['https:', 'http:'].includes(url.protocol) : url.origin !== location.origin || !url.pathname.startsWith('/api/v1/')) return null;
-    const link = el('a');
-    link.href = url.href;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    return link;
-  } catch { return null; }
-}
-
-function approveTransfer(preview) {
+function approveTransfer(preview, originalUrl) {
   const dialog = $('transfer-consent');
   $('transfer-preview').textContent = preview;
+  const original = $('transfer-original');
+  original.hidden = !originalUrl?.startsWith('/api/v1/scenarios/documents/');
+  if (!original.hidden) original.href = originalUrl;
   dialog.returnValue = 'cancel';
   return new Promise((resolve) => {
     dialog.addEventListener('close', () => resolve(dialog.returnValue === 'approve'), { once: true });
@@ -635,28 +813,40 @@ function approveTransfer(preview) {
 }
 
 function noteProgress(progress) {
-  phase = progress?.total ? `Обрабатываю документы · ${progress.completed} / ${progress.total}` : 'Обрабатываю документы…';
-  renderChips();
+  const phases = {
+    extracting: 'Извлекаю текст', blocks: 'Проверяю блоки в DeepSeek',
+    cross_check: 'Сверяю между блоками', local: 'Обрабатываю документы', queued: 'Ожидаю запуска',
+  };
+  phase = phases[progress?.phase] || 'Обрабатываю документы';
+  if (progress?.total) phase += ' · ' + progress.completed + ' / ' + progress.total;
+  sizeInput();
 }
 
-function addResult(result, scenario, request) {
+function addResult({ result, state }, scenario, request) {
   const text = result.markdown?.trim() || result.summary?.trim();
   if (!text) throw new Error('Ответ пуст. Нужна ручная сверка.');
-  addMessage(text, 'assistant', scenario?.name || 'Докозавр', scenario?.color, { result, request });
+  const documentNames = Object.fromEntries(documents.map((doc) => [doc.id, documentLabel(doc)]));
+  addMessage(text, 'assistant', scenario?.name || 'Докозавр', scenario?.color, {
+    result, request, runState: state, documentNames,
+  });
 }
 
-async function sendExcerpt(source, request) {
-  if (busy || loading) return;
+async function sendExcerpt(sources, request) {
+  if (busy || loading || !modelAvailable) return;
   const question = request.query ? '\n\nЗапрос: ' + request.query : '';
+  const instructions = workflow.get(request.scenario_id)?.draft.instruction;
+  const excerpts = sources.map(({ title, quote }) => '«' + title + '»\n' + quote).join('\n\n');
   busy = true;
   renderChips();
   try {
-    if (!await approveTransfer(`Отправить запрос и эту выдержку из «${source.title}»?\n\n${source.quote}${question}`)) return;
+    const preview = 'Отправить в DeepSeek перечисленные выдержки и их идентификаторы?\n\n' + excerpts + question
+      + (instructions ? '\n\nИнструкция сценария: ' + instructions : '');
+    if (!await approveTransfer(preview)) return;
     noteProgress();
-    const next = { ...request, permissions: { allow_model: true, excerpt_ids: [source.id] } };
+    const next = { ...request, permissions: { allow_model: true, excerpt_ids: sources.map(({ id }) => id) } };
     addResult(await runScenario(next, noteProgress), { name: 'DeepSeek' }, next);
   } catch (error) {
-    notice(error.message);
+    addMessage(error.message, 'assistant', 'DeepSeek');
   } finally {
     busy = false;
     phase = '';
@@ -664,103 +854,81 @@ async function sendExcerpt(source, request) {
   }
 }
 
-async function sendGeneralChat(text, scenario) {
-  const instruction = scenario && !scenario.isBuiltIn
-    ? [scenario.prompt, scenario.outputFormat, scenario.jurisdiction, scenario.sources].filter(Boolean).join('\n')
-    : '';
-  const content = [instruction, text].filter(Boolean).join('\n\n');
-  if (content.length > 4000) throw new Error('Сократите сообщение до 4000 символов вместе с инструкцией сценария.');
-  const history = [...entries.values()]
-    .filter((message) => message.room === room && message.generalChat && message.text.length <= 4000)
-    .sort((a, b) => a.at - b.at).slice(-8)
-    .map(({ role, text: message }) => ({ role, content: message }));
-  const messages = [...history, { role: 'user', content }];
-  const preview = messages.map((message) => (message.role === 'user' ? 'Вы: ' : 'DeepSeek: ') + message.content).join('\n\n');
-  if (!await approveTransfer('Отправить в DeepSeek эти сообщения?\n\n' + preview)) return;
-  phase = 'Жду ответ DeepSeek…';
-  renderChips();
-  const reply = await sendChat(messages);
-  if (!reply.text?.trim()) throw new Error('DeepSeek вернул пустой ответ.');
-  editorInput.value = '';
-  addMessage(text, 'user', scenario?.name, scenario?.color, { generalChat: true });
-  addMessage(reply.text, 'assistant', 'DeepSeek', scenario?.color, { generalChat: true });
+function attachSearchResult(card, query) {
+  if (busy || loading) return;
+  const { id } = card;
+  selectScenario('search');
+  editorInput.value = query;
+  if (documents.some((doc) => doc.id === id)) { sizeInput(); focusComposer(); return; }
+  addDocuments([{ name: card.title, load: () => getDocument(id), recognize: card.ocr_status === 'not_indexed' }]);
 }
 
 async function run() {
-  if (clearingChat || busy || loading) return;
-  const text = editorInput.value.trim();
+  if (clearingChat || busy || loading || inputIssue()) return;
+  const text = editorInput.hidden ? '' : editorInput.value.trim();
   const scenario = currentScenario();
-  if (!text && !documents.length) return;
-  if (/(?:^|\s)[$@]\w*/u.test(text)) {
+  const id = currentId();
+  if (/(?:^|\s)[$@][\p{L}\d_-]*(?:\s|$)/u.test(text)) {
     notice('Выберите сценарий через $ или документ через @ из подсказок.');
     return;
-  }
-  const id = workflow.has(selected) ? selected : legacyOperations[selected] || (documents.length && !scenario?.isBuiltIn ? (scenario ? 'summary' : 'search') : null);
-  if (scenario?.isBuiltIn && !id) {
-    notice('Для этой проверки нет серверного сценария. Выберите доступный сценарий через $.');
-    return;
-  }
-  if (id === 'change_impact') {
-    if (mentionIds.length) { notice('Уберите метки @ и назначьте три PDF по ролям.'); return; }
-    const choices = Object.values(impact);
-    if (choices.length !== 3 || new Set(choices).size !== 3 || choices.some((item) => !documents.some((doc) => item === doc.id))) {
-      chooseRoles();
-      return;
-    }
   }
   hidePicker();
   busy = true;
   renderChips();
   try {
-    if (!documents.length && !id) { await sendGeneralChat(text, scenario); return; }
+    if (id === 'search' && !documents.length) {
+      noteProgress();
+      const reply = await searchLibrary(text, false);
+      editorInput.value = '';
+      addMessage(text, 'user', scenario.name, scenario.color);
+      addMessage(reply.message, 'assistant', scenario.name, scenario.color, { libraryResult: { ...reply, query: text } });
+      return;
+    }
+
     const spec = workflow.get(id);
-    if (!spec) throw new Error('Каталог сценариев недоступен. Обновите страницу.');
-    if (!spec.available) throw new Error(spec.unavailable_reasons?.join(' ') || 'Сценарий недоступен.');
-    const requestedIds = id === 'change_impact' ? Object.values(impact) : mentionIds;
-    const scope = documents.filter(({ id }) => !requestedIds.length || requestedIds.includes(id));
-    if (scope.length < spec.min_documents || scope.length > spec.max_documents) {
-      throw new Error(`«${spec.draft.title}» требует документов: ${spec.min_documents}–${spec.max_documents}.`);
-    }
-    if (scope.length && !scope.some((doc) => spec.draft.formats.includes(doc.format))) {
-      throw new Error('Допустимые форматы: ' + spec.draft.formats.map((format) => format.toUpperCase()).join(', ') + '.');
-    }
-    if (id === 'search' && !text) throw new Error('Введите вопрос по документам.');
     const document_ids = documents.map(({ id }) => id);
+    const selected = scope();
+    const eligible = selected.filter(accepts);
+    const scopedIds = new Set(selected.map(({ id }) => id));
     if (id !== 'spelling') {
-      await waitForRecognition(scope.filter(({ format }) => format === 'pdf').map(({ id }) => id), () => {
+      await waitForRecognition(eligible.filter(({ format }) => format === 'pdf').map(({ id }) => id), () => {
         phase = 'Распознаю PDF…';
-        renderChips();
+        sizeInput();
       });
     }
-    const fresh = await freshDocuments(document_ids);
-    documents = fresh;
-    const scoped = fresh.filter((doc) => scope.some(({ id }) => id === doc.id));
+    const refreshed = await freshDocuments(document_ids);
+    documents = refreshed;
+    const scoped = refreshed.filter(({ id }) => scopedIds.has(id));
     const permissions = {};
-    if (id === 'full_ai') {
-      const [pdf] = scoped;
+    let query = id === 'summary' && summaryFormat === 'tasks' ? [tasksPrompt, text].filter(Boolean).join('\n\n') : text;
+    if (id === 'search' && /^\d[\p{L}\d/-]*$/u.test(query) && !/^\d{4}-\d{2}-\d{2}$/.test(query)) query = '№' + query;
+    if (query.length > 4000) throw new Error('Сократите запрос с учётом настроек выбранного сценария до 4000 символов.');
+    if (spec.operations.some((operation) => operation.id === 'full_ai')) {
+      const pdf = scoped.find(({ format }) => format === 'pdf');
       if (!pdf?.version) throw new Error(pdf?.reason || 'Версия PDF недоступна.');
-      if (!await approveTransfer(`Отправить в DeepSeek доступный текст текущей версии «${documentLabel(pdf)}» и запрос?\n\n${text}`)) return;
+      const preview = 'DeepSeek получит весь доступный извлечённый текст PDF «' + documentLabel(pdf)
+        + '», номера страниц и идентификаторы фрагментов.\n\nВерсия: ' + pdf.version
+        + (query ? '\n\nЗапрос: ' + query : '') + (spec.draft.instruction ? '\n\nИнструкция сценария: ' + spec.draft.instruction : '');
+      if (!await approveTransfer(preview, pdf.original_url)) return;
       permissions.allow_model = true;
       permissions.full_text = { document_id: pdf.id, version: pdf.version, approved: true };
     }
     if (id === 'consultation' && !scoped.length) {
-      if (!text || text.length > 1000) throw new Error('Введите публичный вопрос длиной до 1000 символов.');
-      if (!await approveTransfer('Отправить этот публичный вопрос в веб-поиск DeepSeek?\n\n' + text)) return;
+      if (!await approveTransfer('В веб-поиск DeepSeek уйдёт этот публичный вопрос:\n\n' + text)) return;
       permissions.allow_web = true;
     }
-    const query = scenario && !scenario.isBuiltIn && !workflow.has(scenario.id)
-      ? [scenario.prompt, text].filter(Boolean).join('\n\n') : text;
-    if (query.length > 4000) throw new Error('Сократите запрос до 4000 символов.');
     const request = {
-      scenario_id: id, query, document_ids, mention_ids: mentionIds, permissions,
+      scenario_id: id, query, document_ids, mention_ids: id === 'change_impact' ? [] : mentionIds, permissions,
       versions: Object.fromEntries(scoped.filter(({ version }) => version).map((doc) => [doc.id, doc.version])),
       ...(permissions.allow_web && { public_query: text }),
       ...(id === 'change_impact' && { change_impact: impact }),
-      ...(scenario?.id === 'logic' && { parameters: [{ id: 'full_ai', categories: ['contradictions', 'ambiguity', 'references'] }] }),
     };
-    editorInput.value = '';
-    const attachments = scoped.map((doc) => (mentionIds.includes(doc.id) ? '@' : '📎 ') + documentLabel(doc));
-    addMessage([text, ...attachments].filter(Boolean).join('\n'), 'user', scenario && '$' + scenario.name, scenario?.color);
+    if (!editorInput.hidden) editorInput.value = '';
+    const attachments = id === 'change_impact' ? impactRoles.map(([key, title]) =>
+      title + ' · ' + documentLabel(scoped.find((doc) => doc.id === impact[key])))
+      : scoped.map((doc) => documentLabel(doc));
+    const title = scenario.name + (id === 'summary' && summaryFormat === 'tasks' ? ' · Таблица поручений' : '');
+    addMessage([text, ...attachments].filter(Boolean).join('\n'), 'user', title, scenario.color);
     noteProgress();
     addResult(await runScenario(request, noteProgress), scenario, request);
   } catch (error) {
@@ -769,6 +937,7 @@ async function run() {
     phase = '';
     busy = false;
     renderChips();
+    refreshRecognition();
   }
 }
 
