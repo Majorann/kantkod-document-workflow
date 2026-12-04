@@ -129,6 +129,27 @@ button.scenario-upload-option { background: #e8f3ee; color: var(--dialog-accent)
 .scenario-summary-consent { background: #f0f6f3; padding: .5rem .65rem; border-radius: .45rem; }
 .scenario-summary-consent ul { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; }
 .scenario-summary-consent blockquote { margin: .2rem 0; }
+.scenario-summary-format, .scenario-pair-review { display: grid; gap: .45rem; }
+.scenario-summary-format { padding: .2rem .45rem; color: var(--dialog-muted); font-size: .79rem; }
+.scenario-summary-format label, .scenario-pair-review label { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.scenario-summary-format select, .scenario-pair-review select {
+  max-width: 100%; padding: .27rem .4rem; border: 1px solid var(--dialog-line); border-radius: .3rem;
+  background: white; color: var(--dialog-text); font: inherit;
+}
+.scenario-summary-format p, .scenario-pair-review p { margin: 0; overflow-wrap: anywhere; }
+.scenario-pair-review { padding: .55rem .65rem; border: 1px solid var(--dialog-line); border-radius: .45rem; }
+.scenario-pair-review button {
+  justify-self: start; border: 0; border-radius: .35rem; padding: .3rem .6rem;
+  background: #e8f3ee; color: var(--dialog-accent); font: inherit; cursor: pointer;
+}
+.scenario-pair-review button:disabled { opacity: .6; cursor: default; }
+.scenario-pair-review blockquote { margin: 0; padding: .15rem .5rem; border-left: 2px solid var(--dialog-line); }
+.scenario-task-table { max-width: 100%; overflow-x: auto; }
+.scenario-task-table table { width: 100%; border-collapse: collapse; }
+.scenario-task-table :is(th, td) {
+  padding: .35rem .5rem; border-bottom: 1px solid var(--dialog-line); vertical-align: top; text-align: left;
+}
+.scenario-task-table a { color: var(--dialog-accent); white-space: nowrap; }
 .scenario-summary-consent button {
   color: #fff; background: #176056; border: 0; border-radius: .35rem; padding: .3rem .6rem; cursor: pointer; font-size: .84rem;
 }

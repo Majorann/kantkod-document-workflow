@@ -8,6 +8,10 @@ STATUS = {
     "confirmed": "Подтверждено", "potential": "Потенциальное несоответствие", "not_found": "Не найдено",
     "needs_review": "Требуется ручная сверка", "not_checked": "Не проверено", "unavailable": "Операция недоступна",
 }
+STATUS_BY_CODE = {
+    "confirmed_missing_appendix": "Подтверждено отсутствие приложения",
+    "package_document_not_attached": "Документ не приложен",
+}
 MARKDOWN_PUNCTUATION = re.compile(r"[!\x22#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~]")
 
 
@@ -56,13 +60,15 @@ def markdown(result: Result) -> str:
         if item.code == "ai_summary":
             refs = " ".join(f"[{numbers[key]}]" for key in item.source_ids if key in source_map)
             lines.extend(["", "## Смысловая сводка DeepSeek", safe(item.detail) + (f" {refs}" if refs else "")])
+        elif item.code == "ai_task_table":
+            lines.extend(["", "## Таблица поручений DeepSeek", "", item.detail])
     groups = [
         ("Замечания и несоответствия", {"potential", "not_found", "needs_review"}),
         ("Подтверждённые сведения", {"confirmed"}),
         ("Непроверенные области и ограничения", {"not_checked", "unavailable"}),
     ]
     for title, statuses in groups:
-        rows = [item for item in result.findings if item.status in statuses and item.code != "ai_summary"]
+        rows = [item for item in result.findings if item.status in statuses and item.code not in ("ai_summary", "ai_task_table")]
         show_coverage = "unavailable" in statuses
         if not rows and not (show_coverage and (result.limitations or result.errors or result.coverage)):
             continue
@@ -71,7 +77,7 @@ def markdown(result: Result) -> str:
             topic = TOPICS.get(item.topic) or CATEGORIES.get(item.category)
             refs = " ".join(f"[{numbers[key]}]" for key in item.source_ids if key in source_map)
             label = f"{topic}. {item.title}" if topic else item.title
-            lines.append(f"- **{STATUS[item.status]}** · {safe(label)}"
+            lines.append(f"- **{STATUS_BY_CODE.get(item.code, STATUS[item.status])}** · {safe(label)}"
                          + (f" — {safe(item.detail)}" if item.detail and item.detail != label else "")
                          + (f" {refs}" if refs else ""))
         if show_coverage:

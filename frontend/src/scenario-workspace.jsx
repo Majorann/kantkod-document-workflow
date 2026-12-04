@@ -39,10 +39,12 @@ const queryHints = {
   spelling: ["Орфографию можно проверить без вопроса", "Проверка запускается по локальному словарю."],
   full_ai: ["На что обратить особое внимание?", "Без запроса проверяются все категории сценария."],
 };
+const tasksPrompt = "Таблица поручений. Собери явно указанные поручения, ответственных и сроки. "
+  + "Для каждой строки приведи точную цитату. Если ответственный или срок отсутствует, отметь пропуск.";
 
 function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, editor, busy, adding, canSubmit,
   library, attachFiles, attachLibrary, remove, toggleMention, onSubmit, fullPdf, consent, setConsent, notice,
-  scenario, onClearScenario, hints, ocr, retryOcr }) {
+  scenario, onClearScenario, hints, ocr, retryOcr, summaryFormat, setSummaryFormat }) {
   const [bookQuery, setBookQuery] = useState("");
   const [mentionFilter, setMentionFilter] = useState("");
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -139,6 +141,15 @@ function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, 
             </small>
           ))}
         </div>}
+        {summaryFormat && <div className="scenario-summary-format">
+          <label>Формат сводки
+            <select value={summaryFormat} disabled={busy} onChange={(event) => setSummaryFormat(event.target.value)}>
+              <option value="paragraph">Абзац</option>
+              <option value="tasks">Таблица поручений</option>
+            </select>
+          </label>
+          {summaryFormat === "tasks" && <p>{tasksPrompt}</p>}
+        </div>}
         {fullPdf && (
           <label className="scenario-consent">
             <input type="checkbox" checked={consent?.id === fullPdf.id && consent.version === fullPdf.version}
@@ -222,6 +233,7 @@ export function ScenarioWorkspace({ active, library, recognition }) {
   const [mentionIds, setMentionIds] = useState([]);
   const [draft, setDraft] = useState("");
   const [selected, setSelected] = useState("search");
+  const [summaryFormat, setSummaryFormat] = useState("paragraph");
   const [explicitScenario, setExplicitScenario] = useState(false);
   const [consent, setConsent] = useState(null);
   const [turns, setTurns] = useState([]);
@@ -394,12 +406,14 @@ export function ScenarioWorkspace({ active, library, recognition }) {
       }
       const scoped = localScope(fresh, settings.mentionIds);
       const labels = scoped.map((doc) => (settings.mentionIds.length ? "@" : "") + attachmentLabel(doc, fresh));
-      const { question, scenario, mentionIds, title, icon } = settings;
-      setTurns((current) => [...current, { question, scenario, mentionIds, title, icon, documents: fresh, id, labels }]);
+      const { question, scenario, mentionIds, title, icon, summaryFormat } = settings;
+      setTurns((current) => [...current, { question, scenario, mentionIds, title, icon, summaryFormat,
+        documents: fresh, id, labels }]);
       added = true;
       setDraft("");
       const run = await sendJson(`${api}/runs`, "POST", {
-        scenario_id: settings.scenario, query: settings.question, document_ids: ids,
+        scenario_id: scenario, query: summaryFormat === "tasks" ? `${tasksPrompt} ${question}`.trim() : question,
+        document_ids: ids,
         mention_ids: settings.mentionIds,
         versions: Object.fromEntries(scoped.filter((doc) => doc.version).map((doc) => [doc.id, doc.version])),
         permissions: {
@@ -422,6 +436,7 @@ export function ScenarioWorkspace({ active, library, recognition }) {
     setDocuments(turn.documents);
     setMentionIds(turn.mentionIds);
     setSelected(nextScenario);
+    setSummaryFormat(nextScenario === "summary" ? turn.summaryFormat ?? "paragraph" : "paragraph");
     setExplicitScenario(nextScenario !== "search");
     setConsent(null);
     setDraft("");
@@ -450,6 +465,7 @@ export function ScenarioWorkspace({ active, library, recognition }) {
           {turns.map((turn) => (
             <div key={turn.id} ref={turn.id === turnId ? latest : null} className="scenario-turn-anchor">
               <ScenarioReply turn={turn} busy={busy || adding} onCancel={cancel} topics={catalog.data?.topics}
+                canReviewPackage={catalog.data?.wizard === "available"}
                 onSendToModel={catalog.data?.wizard === "available" && ["search", "summary"].includes(turn.scenario)
                   ? (excerptIds) => {
                     restore(turn, turn.scenario);
@@ -473,6 +489,7 @@ export function ScenarioWorkspace({ active, library, recognition }) {
         <ScopeComposer documents={documents} mentionIds={mentionIds} draft={draft} setDraft={setDraft} editor={editor}
           library={library} attachFiles={attachFiles} attachLibrary={attachLibrary} menu={menu} setMenu={setMenu}
           busy={busy} adding={adding} fullPdf={fullPdf} consent={consent} setConsent={setConsent} canSubmit={canSubmit}
+          summaryFormat={selected === "summary" ? summaryFormat : null} setSummaryFormat={setSummaryFormat}
           notice={notice || (selected === "full_ai" && !scopedOcr && !fullPdf ? "Для полной проверки выберите один PDF." : "")}
           scenario={explicitScenario ? configuration : null} onClearScenario={() => {
             setSelected("search");
@@ -498,11 +515,13 @@ export function ScenarioWorkspace({ active, library, recognition }) {
           }}
           onSubmit={() => launch({
             documents, mentionIds, scenario: selected, question: draft.trim(),
+            summaryFormat: selected === "summary" ? summaryFormat : null,
             consent: hasFullReview ? consent : null, title: configuration?.title ?? defaultTitle, icon: configuration?.icon,
           })} />
       </section>
       <ScenarioRail catalog={catalog} custom={custom} selected={selected} onSelect={(id) => {
         setSelected(id);
+        setSummaryFormat("paragraph");
         setExplicitScenario(true);
         setConsent(null);
         setMenu(null);

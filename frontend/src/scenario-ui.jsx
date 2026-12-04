@@ -1,4 +1,7 @@
 import React, { useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { PackagePairReview } from "./scenario-package-review.jsx";
 
 const paths = {
   search: "M20 20l-4.1-4.1M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z",
@@ -94,12 +97,17 @@ const statusLabels = {
   confirmed: "Подтверждено", potential: "Потенциальное замечание", needs_review: "Нужна сверка",
   not_found: "Не найдено", not_checked: "Не проверено", unavailable: "Недоступно",
 };
+const findingLabels = {
+  confirmed_missing_appendix: "Подтверждено отсутствие приложения",
+  package_document_not_attached: "Документ не приложен",
+};
+const tablePlugins = [remarkGfm];
 const phases = {
   queued: "Ожидает запуска", local: "Обрабатываю документы", extracting: "Извлекаю текст",
   blocks: "Проверяю блоки", cross_check: "Сверяю между блоками", done: "Готово",
 };
 
-export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAttach, onSendToModel, topics = {} }) {
+export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAttach, onSendToModel, canReviewPackage, topics = {} }) {
   const [copyState, setCopyState] = useState("");
   const run = turn.run;
   const result = run?.result;
@@ -108,24 +116,31 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
   const sendToModel = !pending && !busy ? onSendToModel : null;
   const findings = result?.findings ?? [];
   const aiSummary = findings.find((item) => item.code === "ai_summary");
-  const primaryFindings = aiSummary ? [aiSummary] : findings.filter((item) =>
+  const aiTable = findings.find((item) => item.code === "ai_task_table");
+  const primaryFindings = aiSummary ? [aiSummary] : aiTable ? [] : findings.filter((item) =>
     (item.operation === "search" || item.operation === "summary") && item.status === "confirmed"
   ).slice(0, 3);
-  const details = findings.filter((item) => !primaryFindings.includes(item) && !(
+  const details = findings.filter((item) => item !== aiTable && !primaryFindings.includes(item) && !(
     item.operation === "search" && item.status === "not_found" && !item.detail
   ));
-  const stats = Object.entries(statusLabels).map(([key, label]) => ({
-    key, label, count: details.filter((item) => item.status === key).length,
-  })).filter((item) => item.count);
-  const summaryExcerpts = turn.scenario === "summary" && sendToModel && !aiSummary
+  const counts = new Map();
+  for (const item of details) {
+    const label = findingLabels[item.code] ?? statusLabels[item.status];
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  const summaryExcerpts = turn.scenario === "summary" && sendToModel && !aiSummary && !aiTable
     ? sources.filter(({ quote }) => quote.length <= 1200).slice(0, 8)
     : [];
   const missing = (result?.actions ?? []).filter(({ type }) => type === "attach_missing");
+  const packageDocuments = result?.coverage.find(({ operation }) => operation === "package")?.documents
+    .filter(({ format, state }) => format === "pdf" && state !== "skipped").map(({ document_id }) => document_id);
 
   return (
     <article className="scenario-turn">
       <div className="scenario-question">
-        <span className="scenario-mode-tag"><ScenarioIcon name={turn.icon ?? "search"} />{turn.title}</span>
+        <span className="scenario-mode-tag"><ScenarioIcon name={turn.icon ?? "search"} />{turn.title}
+          {turn.summaryFormat === "tasks" && " · Таблица поручений"}
+        </span>
         {turn.labels.length > 0 && <span className="scenario-question-scope">{turn.labels.join(" · ")}</span>}
         {turn.question && <p>{turn.question}</p>}
       </div>
@@ -156,9 +171,12 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
                   {item.detail || item.title}
                 </p>
               ))}
+               {aiTable && <div className="scenario-task-table">
+                 <ReactMarkdown remarkPlugins={tablePlugins} skipHtml>{aiTable.detail}</ReactMarkdown>
+               </div>}
               {summaryExcerpts.length > 0 && (
                 <details className="scenario-details scenario-summary-consent">
-                  <summary>Сводка с DeepSeek</summary>
+                  <summary>{turn.summaryFormat === "tasks" ? "Заполнить таблицу с DeepSeek" : "Сводка с DeepSeek"}</summary>
                   <p>DeepSeek получит текст запроса и выдержки из списка.</p>
                   <ul>{summaryExcerpts.map((source) => (
                     <li key={source.id}><strong>{source.title}</strong><blockquote>{source.quote}</blockquote></li>
@@ -172,11 +190,14 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
                 <details className="scenario-details">
                   <summary>Замечания и результаты · {details.length}</summary>
                   <div className="scenario-result-counts">
-                    {stats.map((item) => <span key={item.key}>{item.label} · {item.count}</span>)}
+                    {[...counts].map(([label, count]) => <span key={label}>{label} · {count}</span>)}
                   </div>
                   <ul>
                     {details.map((item, index) => (
-                      <li key={index}><strong>{item.title}</strong>{item.detail && <p>{item.detail}</p>}</li>
+                      <li key={index}>
+                        {item.operation === "package" && <small>{findingLabels[item.code] ?? statusLabels[item.status]} · </small>}
+                        <strong>{item.title}</strong>{item.detail && item.detail !== item.title && <p>{item.detail}</p>}
+                      </li>
                     ))}
                   </ul>
                 </details>
@@ -197,6 +218,10 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
                   {missing.map((item, index) => <button key={index} type="button" onClick={onAttach}><ScenarioIcon name="plus" />{item.label}</button>)}
                 </div>
               )}
+               {canReviewPackage && !pending && !!packageDocuments?.length &&
+                 details.some((item) => item.operation === "package" && item.source_ids.length === 2 &&
+                   (item.status === "needs_review" || item.status === "potential")) &&
+                 <PackagePairReview documentIds={packageDocuments} busy={busy} />}
               {(result.errors.length > 0 || result.limitations.length > 0 || result.coverage.some(({ documents }) =>
                 documents.some(({ state }) => state !== "processed"))) && (
                 <details className="scenario-details">
