@@ -101,11 +101,9 @@ export function DocumentWorkspace({ document, documents, cases, recognition, rub
   const [tab, setTab] = useState(initialTab);
   const [openedSource, setOpenedSource] = useState(null);
   const [compact, setCompact] = useState(() => window.matchMedia(compactViewport).matches);
-  const [startingRecognition, setStartingRecognition] = useState(false);
-  const [recognitionError, setRecognitionError] = useState("");
-  const active = recognition.status?.active_id === document.id;
-  const queued = recognition.status?.queued_ids.includes(document.id);
+  const { active, queued, pending: startingRecognition, error: recognitionError } = recognition.forDocument(document.id);
   const manual = active && recognition.status.active_manual;
+  const headerError = (tab !== "completeness" && recognitionError) || recognition.connectionError;
   const hasViewer = navigator.pdfViewerEnabled !== false;
   const pdfUrl = openedSource?.href ?? document.pdf_url;
 
@@ -126,24 +124,12 @@ export function DocumentWorkspace({ document, documents, cases, recognition, rub
     return true;
   }
 
-  async function startRecognition() {
-    setStartingRecognition(true);
-    setRecognitionError("");
-    try {
-      await recognition.start(document.id);
-    } catch (error) {
-      setRecognitionError(error.message);
-    } finally {
-      setStartingRecognition(false);
-    }
-  }
-
   return (
     <section>
       <header className="document-header">
         <div className="document-title-row">
           <h1 className="document-title" tabIndex={-1}>{document.title}</h1>
-          <button type="button" className="button secondary" onClick={startRecognition}
+          <button type="button" className="button secondary" onClick={() => recognition.start(document.id)}
             disabled={!recognition.status || startingRecognition || queued || manual}>
             {startingRecognition || queued ? "В очереди OCR" : manual ? "Распознаю…" : "Распознать"}
           </button>
@@ -156,8 +142,8 @@ export function DocumentWorkspace({ document, documents, cases, recognition, rub
           <DocumentStatus document={document} />
           {active && !manual && <p className="meta-label" role="status">Идёт фоновое распознавание…</p>}
         </div>
-        {(recognitionError || recognition.status?.errors[document.id] || recognition.connectionError) && (
-          <RequestError message={recognitionError || recognition.status?.errors[document.id] || recognition.connectionError} />
+        {headerError && (
+          <RequestError message={headerError} />
         )}
         <PdfLink className="button secondary mobile-original" href={document.pdf_url}>Открыть оригинал PDF ↗</PdfLink>
       </header>

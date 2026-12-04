@@ -1015,6 +1015,7 @@ blockquote {
 .case-attachments > :is(p, .request-error) { flex-basis: 100%; }
 .case-chat { margin-top: var(--space-4); padding: var(--space-5); }
 .case-chat-heading { margin-bottom: var(--space-3); }
+.case-search-coverage { margin-bottom: var(--space-3); }
 .case-chat .document-chat { height: min(35rem, 70dvh); }
 .case-chat .document-chat[data-ready="false"] { height: auto; }
 .inventory-sheet h2 { margin-block: var(--space-1); font: 600 var(--answer) var(--font); }
@@ -1028,6 +1029,10 @@ blockquote {
   border-top: 1px solid var(--line);
   border-left: 2px solid transparent;
 }
+
+.inventory-document-info { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.inventory-document-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); }
+.inventory-document-info .request-error { margin-block: var(--space-2) 0; }
 
 .inventory-documents li.highlighted {
   border-left-color: var(--accent);

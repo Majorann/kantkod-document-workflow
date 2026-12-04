@@ -73,27 +73,20 @@ export function Completeness({ documents = [], document, allowModel, showPage, r
 function DocumentCheck({ document, allowModel, showPage, recognition, active }) {
   const documentId = document.id;
   const status = recognition.status;
-  const recognizing = status?.active_id === documentId || status?.queued_ids.includes(documentId);
+  const { active: processing, queued, pending: startingOcr, error: ocrError } = recognition.forDocument(documentId);
+  const recognizing = processing || queued;
   const endpoint = `${libraryUrl}/${encodeURIComponent(documentId)}/completeness`;
   const review = useResource(active ? endpoint : null, status?.revision);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
   const [reviewOnly, setReviewOnly] = useState(false);
   const request = useRef(null);
-  const [startingOcr, setStartingOcr] = useState(false);
 
   useEffect(() => () => request.current?.abort(), []);
 
-  async function recognize() {
-    setStartingOcr(true);
+  function recognize() {
     setError("");
-    try {
-      await recognition.start(documentId);
-    } catch (failure) {
-      setError(failure.message);
-    } finally {
-      setStartingOcr(false);
-    }
+    recognition.start(documentId);
   }
 
   async function submit(event) {
@@ -159,7 +152,7 @@ function DocumentCheck({ document, allowModel, showPage, recognition, active }) 
       {!review.data && !review.error && !running && <p role="status">Загружаю сведения о проверке…</p>}
       {review.error && <RequestError message={review.error} retry={review.retry} />}
       {error && <p role="alert">{error}</p>}
-      {status?.errors[documentId] && <RequestError message={status.errors[documentId]} />}
+      {ocrError && <RequestError message={ocrError} />}
       {review.data?.stale && <p role="status">Сохранённая проверка устарела. Проверьте приложения заново.</p>}
       {result && !review.error && !running && !recognizing && !startingOcr && (
         <>
