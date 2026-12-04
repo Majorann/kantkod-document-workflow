@@ -9,6 +9,10 @@ from pydantic import BaseModel
 class ModelUnavailable(RuntimeError):
     """The provider could not be reached or rejected the request."""
 
+    def __init__(self, *args: object, status_code: int | None = None):
+        super().__init__(*args)
+        self.status_code = status_code
+
 
 class IncompleteModelResponse(RuntimeError):
     """The response did not contain a usable JSON object."""
@@ -17,6 +21,8 @@ class IncompleteModelResponse(RuntimeError):
 class Fragment(BaseModel):
     fragment_id: str
     text: str
+    document_id: str | None = None
+    page: int | None = None
 
 
 class ModelResponse(BaseModel):
@@ -39,6 +45,7 @@ def request_json(
     previous_questions: tuple[str, ...] = (),
     case_instructions: str = "",
     max_tokens: int = 1024,
+    related_fragment_pairs: tuple[tuple[str, str], ...] = (),
 ) -> ModelResponse:
     mode = os.getenv("DEEPSEEK_MODE", "mock")
     if mode == "mock":
@@ -57,7 +64,11 @@ def request_json(
     key = os.getenv("DEEPSEEK_API_KEY")
     if not key:
         raise ValueError("Set DEEPSEEK_API_KEY in the process environment.")
-    user_data: dict[str, Any] = {"fragments": [fragment.model_dump() for fragment in fragments]}
+    user_data: dict[str, Any] = {"fragments": [fragment.model_dump(exclude_none=True) for fragment in fragments]}
+    if related_fragment_pairs:
+        if any(first == second or first not in ids or second not in ids for first, second in related_fragment_pairs):
+            raise ValueError("Related pairs must cite distinct approved fragment IDs.")
+        user_data["related_fragment_pairs"] = related_fragment_pairs
     if question is not None:
         user_data["question"] = question
     if previous_questions:
@@ -90,7 +101,7 @@ def request_json(
         )
         response = connection.getresponse()
         if response.status != 200:
-            raise ModelUnavailable(f"DeepSeek returned HTTP {response.status}.")
+            raise ModelUnavailable(f"DeepSeek returned HTTP {response.status}.", status_code=response.status)
         raw_response = response.read()
     except (OSError, HTTPException):
         raise ModelUnavailable("DeepSeek request failed.") from None

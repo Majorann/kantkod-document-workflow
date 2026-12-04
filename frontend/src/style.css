@@ -179,6 +179,7 @@ h1:focus-visible { outline-offset: 5px; }
 .sidebar-rail[data-section="library"] { --rail-position: 1; }
 .sidebar-rail[data-section="cases"] { --rail-position: 2; }
 .sidebar-rail[data-section="checking"] { --rail-position: 3; }
+.sidebar-rail[data-section="package-check"] { --rail-position: 4; }
 
 .rail-settings { margin-top: auto; }
 .rail-control svg { flex: none; width: 1.375rem; height: 1.375rem; color: #e7bd72; }
@@ -216,6 +217,15 @@ h1:focus-visible { outline-offset: 5px; }
 }
 
 .settings-popover .permission { margin-top: var(--space-2); }
+.rubric-batch {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+.rubric-batch p { margin: 0; }
+.rubric-batch ul { max-height: min(12rem, 24dvh); overflow: auto; padding-inline-start: var(--space-5); overflow-wrap: anywhere; }
 
 .drawer-track {
   flex: none;

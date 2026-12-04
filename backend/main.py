@@ -13,7 +13,11 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
+from . import deepseek
 from .checks.completeness import analyze_completeness
+from .checks.package_deadline import PackageCheck, PackageCheckRequest, compare_package_deadlines, package_readiness
+from .checks.package_report import PackageReport, PackageReportRequest, build_package_report
+from .checks.package_semantic import add_semantic_stage, model_auto_enabled
 from .core.analysis_history import (
     ReviewVersion, current_results, has_document_result, result_by_id, review_version, save_result,
 )
@@ -32,6 +36,7 @@ from .core.library import Document, DocumentCard, LibraryEntry, read_library, up
 from .core.ocr import pdf_page_count
 from .core.recognition_queue import RecognitionQueue, RecognitionSettings, RecognitionStatus
 from .core.revisions import RevisionComparison, compare_revisions
+from .core.rubric_classification import AutoRubricRequest, RubricModelDisabled, RubricNeedsReview, classify_document
 from .core.rubrics import (
     DuplicateRubric,
     RubricAssignment,
@@ -155,6 +160,59 @@ def library_or_error() -> dict[str, Document]:
         return read_library()
     except (OSError, ValueError):
         raise HTTPException(status_code=503, detail="Не удалось загрузить локальную библиотеку.") from None
+
+
+def package_documents(
+    draft_id: str | None, instruction_id: str | None,
+) -> tuple[Document | None, Document | None]:
+    library = library_or_error()
+    draft = library.get(draft_id) if draft_id else None
+    instruction = library.get(instruction_id) if instruction_id else None
+    if (draft_id and draft is None) or (instruction_id and instruction is None):
+        raise HTTPException(status_code=404, detail="Выбранный PDF проекта или инструкции не найден.")
+    return draft, instruction
+
+
+@app.get("/api/v1/package-check")
+def get_package_check(draft_id: str | None = None, instruction_id: str | None = None) -> PackageCheck:
+    draft, instruction = package_documents(draft_id, instruction_id)
+    try:
+        return package_readiness(draft, instruction)
+    except OSError:
+        raise HTTPException(status_code=503, detail="Не удалось прочитать текущие версии PDF.") from None
+
+
+@app.post("/api/v1/package-check")
+def run_package_check(request: PackageCheckRequest) -> PackageCheck:
+    draft, instruction = package_documents(request.draft_id, request.instruction_id)
+    try:
+        check = package_readiness(draft, instruction)
+        if not check.ready or draft is None or instruction is None:
+            return check
+        result = compare_package_deadlines(draft, instruction, check)
+        current = package_readiness(*package_documents(request.draft_id, request.instruction_id))
+    except OSError:
+        raise HTTPException(status_code=503, detail="Не удалось прочитать текущие версии PDF.") from None
+    if not current.ready or current.draft != check.draft or current.instruction != check.instruction:
+        raise HTTPException(
+            status_code=409, detail="PDF или OCR изменились во время проверки. Проверьте комплект повторно.",
+        )
+    return result
+
+
+@app.post("/api/v1/package-report")
+def package_report(request: PackageReportRequest) -> PackageReport:
+    library = library_or_error()
+    ids = list(dict.fromkeys(request.document_ids))
+    if any(document_id not in library for document_id in ids):
+        raise HTTPException(status_code=404, detail="Один из PDF комплекта недоступен.")
+    report = build_package_report([library[document_id] for document_id in ids])
+    report.model_auto_enabled = model_auto_enabled()
+    if request.consent is not None:
+        add_semantic_stage(report, version=request.consent.report_version, consent=request.consent)
+    elif request.automatic_model and report.model_auto_enabled:
+        add_semantic_stage(report, version=request.report_version)
+    return report
 
 
 @app.get("/api/v1/library")
@@ -289,6 +347,25 @@ def assign_rubric(document_id: str, assignment: RubricAssignment) -> RubricAssig
     except (OSError, ValueError, sqlite3.Error):
         raise HTTPException(status_code=503, detail="Не удалось сохранить рубрику документа.") from None
     return assignment
+
+
+@app.post("/api/v1/library/{document_id}/rubric/auto")
+def auto_assign_rubric(document_id: str, request: AutoRubricRequest) -> RubricGroup:
+    if not request.allow_model:
+        raise HTTPException(status_code=403, detail="Подтвердите передачу согласованных выдержек для назначения рубрики.")
+    document = library_or_error().get(document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Документ не найден.")
+    try:
+        return classify_document(document)
+    except RubricNeedsReview as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    except RubricModelDisabled as error:
+        raise HTTPException(status_code=503, detail=str(error)) from None
+    except deepseek.ModelUnavailable:
+        raise HTTPException(status_code=503, detail="DeepSeek недоступен. Повторите назначение рубрики позже.") from None
+    except (OSError, ValueError, sqlite3.Error):
+        raise HTTPException(status_code=503, detail="Не удалось назначить рубрику документа.") from None
 
 
 @app.get("/api/v1/library/{document_id}/pdf", response_class=FileResponse)

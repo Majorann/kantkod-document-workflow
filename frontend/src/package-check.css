@@ -1,0 +1,86 @@
+.package-workspace {
+  max-inline-size: 72rem;
+  margin-inline: auto;
+  padding: clamp(var(--space-6), 5vw, var(--space-10)) var(--gutter);
+}
+
+.package-check {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.package-heading {
+  display: grid;
+  gap: var(--space-2);
+  margin-block-end: var(--space-2);
+}
+
+.package-heading p { max-inline-size: 62ch; }
+.package-check h2 { font: 600 var(--answer) var(--font); }
+.package-check h3 { margin: 0; font: 600 var(--body) var(--font); }
+
+.package-upload, .package-result {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.package-check .card { margin-block: 0; }
+
+.package-dropzone {
+  background: var(--surface);
+  border: 1px dashed var(--field-line);
+  border-radius: var(--radius);
+  padding: clamp(var(--space-4), 4vw, var(--space-10));
+}
+
+.package-dropzone .actions { align-items: baseline; }
+.package-saved summary, .package-result summary, .package-check .card > details summary { cursor: pointer; color: var(--accent); }
+.package-saved-files { display: grid; gap: var(--space-2); margin-block-start: var(--space-2); max-inline-size: 28rem; }
+
+.package-file .secondary:disabled, .package-upload .secondary:disabled { opacity: 0.65; cursor: default; }
+
+.package-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  align-items: start;
+  gap: var(--space-4);
+}
+
+.package-evidence {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.package-evidence blockquote { white-space: pre-wrap; }
+
+.package-field { display: grid; gap: var(--space-2); min-inline-size: 0; }
+.package-field select { inline-size: 100%; }
+
+.package-stale {
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: var(--review-tint);
+  color: var(--review);
+}
+
+.package-relationship-content { display: grid; gap: var(--space-3); margin-block-start: var(--space-2); }
+
+.package-preview iframe {
+  display: block;
+  inline-size: 100%;
+  block-size: clamp(20rem, 70dvh, 60rem);
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--pdf-background);
+}
+
+@media (max-width: 40rem) {
+  .package-check select { font-size: 1rem; }
+  .package-check .inventory-documents li { padding-inline: 0; }
+}

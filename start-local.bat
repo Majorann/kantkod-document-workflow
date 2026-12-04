@@ -88,9 +88,12 @@ try {
         Write-Host '[OK] Poppler и Windows OCR (ru)'
     }
 
-    $busyPorts = @(Get-NetTCPConnection -State Listen -LocalPort 8000, 5173 -ErrorAction SilentlyContinue |
-        Select-Object -ExpandProperty LocalPort -Unique)
-    if ($busyPorts.Count) { throw "Освободите порты: $($busyPorts -join ', ')." }
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort 8000, 5173 -ErrorAction SilentlyContinue |
+        Select-Object LocalPort, OwningProcess -Unique)
+    if ($listeners.Count) {
+        $owners = $listeners | ForEach-Object { "порт $($_.LocalPort), PID $($_.OwningProcess)" }
+        throw "Порты заняты: $($owners -join '; '). Остановите прежний сервер и повторите запуск."
+    }
     Write-Host '[OK] Порты 8000 и 5173 свободны'
     if ($env:KANTKOD_LAUNCH_MODE -eq '--check') {
         if ($ocrIssues.Count) { exit 1 }
@@ -117,19 +120,87 @@ try {
         }
     }
 
+    # Windows closes this non-inheritable handle even if the console is closed abruptly.
+    Add-Type -TypeDefinition @"
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+public static class KantkodServerJob
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicLimits
+    {
+        public long ProcessTime, JobTime;
+        public uint Flags;
+        public UIntPtr MinWorkingSet, MaxWorkingSet;
+        public uint ActiveProcesses;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ExtendedLimits
+    {
+        public BasicLimits Basic;
+        public ulong ReadOperations, WriteOperations, OtherOperations, ReadBytes, WriteBytes, OtherBytes;
+        public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateJobObject(IntPtr attributes, IntPtr name);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(IntPtr job, int informationClass, ref ExtendedLimits limits, uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    private const uint KillOnJobClose = 0x2000;
+    private const int ExtendedLimitInformation = 9;
+
+    public static void BindToLauncher()
+    {
+        IntPtr job = CreateJobObject(IntPtr.Zero, IntPtr.Zero);
+        if (job == IntPtr.Zero)
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+
+        var limits = new ExtendedLimits();
+        limits.Basic.Flags = KillOnJobClose;
+        if (!SetInformationJobObject(job, ExtendedLimitInformation, ref limits, (uint)Marshal.SizeOf(typeof(ExtendedLimits)))
+            || !AssignProcessToJobObject(job, GetCurrentProcess()))
+        {
+            int error = Marshal.GetLastWin32Error();
+            CloseHandle(job);
+            throw new Win32Exception(error);
+        }
+        // Keep the handle open until Windows exits the launcher.
+    }
+}
+"@
+    [KantkodServerJob]::BindToLauncher()
+
     $env:KANTKOD_LIBRARY = Join-Path $local 'library.json'
-    $env:DEEPSEEK_MODE = 'mock'
-    $env:DEEPSEEK_DATA_TRANSFER_APPROVED = 'false'
-    Remove-Item Env:DEEPSEEK_API_KEY -ErrorAction SilentlyContinue
+    $apiArguments = '-m uvicorn backend.main:app --host 127.0.0.1 --port 8000'
+    $envFile = Join-Path $root '.env'
+    if (Test-Path -LiteralPath $envFile -PathType Leaf) {
+        $apiArguments += ' --env-file "' + $envFile + '"'
+    }
     $apiErrors = Join-Path $local 'api.stderr.log'
-    $api = Start-Process -FilePath $venvPython -ArgumentList '-m uvicorn backend.main:app --host 127.0.0.1 --port 8000' `
+    $api = Start-Process -FilePath $venvPython -ArgumentList $apiArguments `
         -WorkingDirectory $root -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput (Join-Path $local 'api.stdout.log') -RedirectStandardError $apiErrors
 
     $deadline = (Get-Date).AddSeconds(20)
     while ($true) {
         try {
-            Invoke-RestMethod -Uri "$apiAddress/api/v1/library/ocr" -TimeoutSec 1 | Out-Null
+            $apiSchema = Invoke-RestMethod -Uri "$apiAddress/openapi.json" -TimeoutSec 1
             break
         } catch {
             if ($api.HasExited -or (Get-Date) -ge $deadline) { throw "API не запустился. Журнал: $apiErrors" }
@@ -137,10 +208,15 @@ try {
         }
     }
 
+    if (!$apiSchema.paths.'/api/v1/package-report'.post) {
+        throw "Запущенный API не поддерживает отчёт по комплекту. Журнал: $apiErrors"
+    }
+
     Write-Host "API: $apiAddress/docs"
-    Write-Host "Приложение: $webAddress"
+    Write-Host "Проверить комплект: $webAddress/#/package-check"
+    Write-Host 'Добавьте PDF комплекта. Распознавание и локальный анализ начнутся автоматически.'
     Write-Host "Библиотека для проверки: $env:KANTKOD_LIBRARY"
-    Write-Host 'Для остановки нажмите Ctrl+C. Если CMD запросит подтверждение, введите Y.'
+    Write-Host 'Для остановки закройте окно запуска или нажмите Ctrl+C. Если CMD запросит подтверждение, введите Y.'
     Set-Location -LiteralPath $frontend
     & $node.Source $vite --host 127.0.0.1 --port 5173 --strictPort
     exit $LASTEXITCODE
@@ -148,5 +224,8 @@ try {
     Write-Host $_.Exception.Message -ForegroundColor Red
     exit 1
 } finally {
-    if ($api -and !$api.HasExited) { Stop-Process -InputObject $api -ErrorAction SilentlyContinue }
+    if ($api -and !$api.HasExited) {
+        # Python в venv может запустить Uvicorn в отдельном дочернем процессе.
+        & "$env:SystemRoot\System32\taskkill.exe" /PID $api.Id /T /F | Out-Null
+    }
 }

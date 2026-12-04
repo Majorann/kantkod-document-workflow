@@ -118,9 +118,15 @@ class CompletenessApiTest(unittest.IsolatedAsyncioTestCase):
         received_body = asyncio.get_running_loop().create_future()
         chunks = []
         response = {}
+        request_sent = False
 
         async def receive():
-            return {"type": "http.request", "body": body, "more_body": False}
+            nonlocal request_sent
+            if not request_sent:
+                request_sent = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            await asyncio.shield(received_body)
+            return {"type": "http.disconnect"}
 
         async def send(message):
             if message["type"] == "http.response.start":

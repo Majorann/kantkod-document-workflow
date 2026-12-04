@@ -1,7 +1,7 @@
 import React, { useEffect, useEffectEvent, useRef, useState } from "react";
 import { emptyThreads, searchChatScope } from "./chat-history.js";
 import { DocumentStatus } from "./document-status.jsx";
-import { Answer, documentUrl, inventoryUrl, libraryUrl, pdfLabel, readJson, RequestError, searchLibrary, uploadPdf } from "./ui.jsx";
+import { Answer, documentUrl, inventoryUrl, libraryUrl, pdfLabel, readJson, RequestError, searchLibrary, SourceLink, uploadPdf } from "./ui.jsx";
 
 function parseQuery(value) {
   const question = value.trim();
@@ -74,9 +74,49 @@ function nameSuggestions(documents, cases, query) {
   ];
 }
 
+async function findDocumentMention(filename, question, allowModel) {
+  const library = await readJson(libraryUrl);
+  const documents = library.filter((document) => normalize(pdfLabel(document.title)) === normalize(filename));
+  if (documents.length !== 1 || !question) {
+    const message = documents.length > 1 ? "Найдено несколько файлов с таким именем. Откройте нужную карточку."
+      : documents.length ? "Файл найден в библиотеке." : `Файл «${filename}» не найден в библиотеке.`;
+    return { documents, evidence: [], message };
+  }
+
+  const [document] = documents;
+  const asksRelationships = /документ[а-яё]*[^?!.]{0,80}(?:связан|упомина)|связанн[а-яё]*\s+документ|связан[а-яё]*\s+с\s+(?:ним|этим\s+документом)|ссылки\s+на\s+другие\s+документы/iu.test(question);
+  if (!asksRelationships) return { ...await searchLibrary(question, allowModel, document.id), documents };
+  if (!document.indexed_pages.length) {
+    return { documents, evidence: [], message: "Сначала распознайте PDF, чтобы проверить связи по его тексту." };
+  }
+
+  const asksOverview = /о\s+ч[её]м\s+(?:(?:этот|данный)\s+)?(?:документ|акт|приказ|постановление)(?=$|[\s?!.,])/iu.test(question);
+  const [content, relationships] = await Promise.allSettled([
+    asksOverview ? searchLibrary("О чём этот документ?", allowModel, document.id) : null,
+    readJson(`${libraryUrl}/${encodeURIComponent(document.id)}/relationships`),
+  ]);
+  const result = content.status === "fulfilled" ? content.value : { evidence: [], message: content.reason.message };
+  return {
+    evidence: [],
+    ...result,
+    documents,
+    relationships: relationships.value ?? [],
+    relationshipError: relationships.status === "rejected" ? relationships.reason.message : "",
+  };
+}
+
 async function findMatches(question, allowModel) {
-  const { prefix, query } = parseQuery(question);
-  if (prefix === "@") return findByName(query);
+  const { prefix, before, query } = parseQuery(question);
+  if (prefix === "@") {
+    const mention = /^(?:"([^"]+\.pdf)"|([^"][\s\S]*?\.pdf))(?=$|[\s,:;?!])([\s\S]*)$/iu.exec(query);
+    if (mention && !normalize(query).startsWith(casePrefix)) {
+      const [, quotedName, name, remainder] = mention;
+      const scopedQuestion = `${before}${remainder.replace(/^[\s,:;?!]+/, "")}`.trim();
+      return findDocumentMention(quotedName ?? name, scopedQuestion, allowModel);
+    }
+    const matches = await findByName(query);
+    if (matches.documents.length || matches.cases.length || normalize(query).startsWith(casePrefix)) return matches;
+  }
 
   const result = await searchLibrary(query, allowModel);
   if (result.status === "no_evidence") return { ...result, documents: [] };
@@ -152,6 +192,27 @@ function useFileDrop(active, onFiles) {
   return dragging;
 }
 
+function SearchRelationships({ items, error }) {
+  const confirmed = [...new Map(items.filter(({ status, document }) => status === "matched" && document)
+    .map((item) => [item.document.id, item])).values()];
+  const review = items.filter(({ status }) => status !== "matched").length;
+  return (
+    <section className="search-relationships" aria-label="Связанные документы">
+      <h2>Связанные документы</h2>
+      {error && <RequestError message={error} />}
+      {!error && !confirmed.length && <p className="muted">Подтверждённых связей по упоминаниям в PDF не найдено.</p>}
+      {confirmed.map(({ document, evidence }) => (
+        <div className="source" key={document.id}>
+          <a href={documentUrl(document.id)}>{pdfLabel(document.title)}</a>
+          <blockquote>{evidence.quote}</blockquote>
+          <SourceLink source={evidence}>Показать упоминание · стр. {evidence.page}</SourceLink>
+        </div>
+      ))}
+      {review > 0 && <p className="muted">Упоминаний на ручную сверку: {review}.</p>}
+    </section>
+  );
+}
+
 function SearchReply({ turn, documents }) {
   if (turn.files) {
     return (
@@ -173,7 +234,10 @@ function SearchReply({ turn, documents }) {
 
   return (
     <>
-      <Answer result={turn.reply} showDocumentTitle />
+      {(turn.reply.message || turn.reply.answer || turn.reply.evidence.length > 0) && <Answer result={turn.reply} showDocumentTitle />}
+      {turn.reply.relationships && (
+        <SearchRelationships items={turn.reply.relationships} error={turn.reply.relationshipError} />
+      )}
       {turn.reply.documents.length > 0 && (
         <ul className="search-results" aria-label="Найденные документы">
           {turn.reply.documents.map((card) => (

@@ -102,6 +102,22 @@ class SemanticSearchTest(unittest.TestCase):
         self.assertEqual(result.status, "excerpts")
         self.assertEqual([excerpt.quote for excerpt in result.evidence], [self.quote])
 
+    def test_scoped_overview_shows_opening_of_selected_document(self):
+        selected = self.document("first", [(1, self.quote), (4, "Прочие положения.")])
+        other = self.document("second", [(1, "Текст другого документа.")])
+        result = search({"first": selected, "second": other}, SearchRequest(
+            question="О чём этот документ?", document_id="first",
+        ))
+        self.assertEqual([(item.document_id, item.page, item.quote) for item in result.evidence], [
+            ("first", 1, self.quote),
+        ])
+
+    def test_scoped_overview_with_missing_opening_explains_ocr_gap(self):
+        selected = self.document("first", [(4, self.quote)])
+        result = search({"first": selected}, SearchRequest(question="О чем документ?", document_id="first"))
+        self.assertEqual(result.status, "no_evidence")
+        self.assertIn("первой страницы", result.message)
+
 
 if __name__ == "__main__":
     unittest.main()

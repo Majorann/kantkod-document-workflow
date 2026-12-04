@@ -1,4 +1,71 @@
 import React, { useId, useLayoutEffect, useRef, useState } from "react";
+import { libraryUrl, sendJson } from "./ui.jsx";
+
+export function RubricBatchControls({ documents, rubrics, onRefresh }) {
+  const [batch, setBatch] = useState(null);
+  const stop = useRef(false);
+  const assignedIds = new Set(rubrics?.flatMap(({ document_ids }) => document_ids));
+  const unassigned = documents?.filter(({ id }) => !assignedIds.has(id)) ?? [];
+  const candidates = unassigned.filter(({ ocr_status }) => ocr_status === "indexed");
+  const withoutText = unassigned.length - candidates.length;
+
+  async function classify() {
+    if (batch?.running || !candidates.length || !window.confirm(
+      "Передать DeepSeek разрешённые выдержки из документов без рубрики и названия рубрик? " +
+      "Подтверждённые назначения и новые рубрики будут сохранены автоматически.",
+    )) return;
+
+    stop.current = false;
+    const total = candidates.length;
+    const failures = [];
+    let processed = 0;
+    setBatch({ running: true, processed, total });
+    for (const document of candidates) {
+      if (stop.current) break;
+      try {
+        await sendJson(`${libraryUrl}/${encodeURIComponent(document.id)}/rubric/auto`, "POST", { allow_model: true });
+      } catch (error) {
+        failures.push({ id: document.id, title: document.title, message: error.message });
+      }
+      processed += 1;
+      setBatch({ running: true, processed, total });
+    }
+    setBatch({ running: false, processed, total, failures });
+    if (processed > failures.length) onRefresh();
+  }
+
+  return (
+    <div className="rubric-batch">
+      <button className="button secondary" type="button" onClick={classify}
+        disabled={!documents || !rubrics || !candidates.length || batch?.running}>
+        Назначить рубрики через DeepSeek
+      </button>
+      {withoutText > 0 && <p className="meta-label">Без рубрики и без текста OCR: {withoutText}</p>}
+      {batch?.running && (
+        <>
+          <p role="status">Обработано {batch.processed} из {batch.total}.</p>
+          <button className="button secondary" type="button" onClick={() => { stop.current = true; }}>
+            Остановить после текущего
+          </button>
+        </>
+      )}
+      {batch && !batch.running && (
+        <>
+          <p role="status">
+            С рубрикой: {batch.processed - batch.failures.length} из {batch.total}.
+            {batch.processed < batch.total && ` Осталось обработать: ${batch.total - batch.processed}.`}
+          </p>
+          {batch.failures.length > 0 && (
+            <details>
+              <summary>Требуют внимания: {batch.failures.length}</summary>
+              <ul>{batch.failures.map(({ id, title, message }) => <li key={id}>{title}. {message}</li>)}</ul>
+            </details>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
 
 export function RubricFilter({ rubrics, value, onChange, children }) {
   const labelId = useId();

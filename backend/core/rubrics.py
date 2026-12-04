@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, TypeAdapter, field_validator
 
+from .document_relationships import normalize_title
 from .library import library_path
 
 
@@ -117,3 +118,35 @@ def set_rubric(document_id: str, rubric_id: Optional[str]) -> None:
                 "ON CONFLICT(document_id) DO UPDATE SET rubric_id = excluded.rubric_id",
                 (document_id, rubric_id),
             )
+
+
+def assign_suggested_rubric(document_id: str, target: str | RubricTitle) -> RubricGroup:
+    with rubric_store() as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        items = catalog(connection)
+        current = connection.execute(
+            "SELECT rubric_id FROM document_rubrics WHERE document_id = ?", (document_id,),
+        ).fetchone()
+        if current and current[0] in items:
+            item = items[current[0]]
+        elif isinstance(target, str):
+            item = items[target]
+        else:
+            key = normalize_title(target.title)
+            matches = [item for item in items.values() if normalize_title(item.title) == key]
+            if len(matches) > 1:
+                raise DuplicateRubric
+            if matches:
+                item = matches[0]
+            else:
+                item = Rubric(id=uuid4().hex, title=target.title)
+                connection.execute(
+                    "INSERT INTO rubrics (id, title, title_key) VALUES (?, ?, ?)",
+                    (item.id, item.title, item.title.casefold()),
+                )
+        connection.execute(
+            "INSERT INTO document_rubrics (document_id, rubric_id) VALUES (?, ?) "
+            "ON CONFLICT(document_id) DO UPDATE SET rubric_id = excluded.rubric_id",
+            (document_id, item.id),
+        )
+    return RubricGroup(id=item.id, title=item.title, document_ids=[document_id])

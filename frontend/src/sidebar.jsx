@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { acceptsCaseDrop, caseDropContents, documentDragType } from "./cases.jsx";
 import { emptyThreads, searchChatScope, threadTitle } from "./chat-history.js";
 import { ChatIcon } from "./chat-icons.jsx";
-import { RubricFilter } from "./rubrics.jsx";
+import { RubricBatchControls, RubricFilter } from "./rubrics.jsx";
 import { documentUrl, inventoryUrl, pdfLabel, searchUrl } from "./ui.jsx";
 
 const narrowScreen = "(max-width: 760px)";
@@ -14,6 +14,7 @@ const icons = {
   cases: "M3 8V5h6l2 3h10v11H3zM8 13h8m-8 3h5",
   document: "M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6",
   completeness: "M6 3h8l4 4v14H6zM14 3v5h4m-9 7 2 2 4-4",
+  packageCheck: "M8 3h10v13H8zM5 7v13h10M11 7h4m-4 4h4",
   filter: "M4 6h16M7 12h10M10 18h4",
   plus: "M12 5v14M5 12h14",
   chevron: "m9 6 6 6-6 6",
@@ -82,9 +83,9 @@ function HistoryLinks({ chats, documents, threadId, onSelect, filter }) {
 }
 
 export function Sidebar({ page, threadId, library, cases, chats, allowModel, onAllowModelChange, recognition,
-  rubrics, rubricFilter, onRubricFilterChange, onCreateCase, onDropCase }) {
+  rubrics, onRubricsRefresh, rubricFilter, onRubricFilterChange, onCreateCase, onDropCase }) {
   const [chatFilter, setChatFilter] = useState("all");
-  const [open, setOpen] = useState(() => !window.matchMedia(narrowScreen).matches);
+  const [open, setOpen] = useState(() => page.section !== "package-check" && !window.matchMedia(narrowScreen).matches);
   const [savingRecognition, setSavingRecognition] = useState(false);
   const [recognitionError, setRecognitionError] = useState("");
   const [expandedCases, setExpandedCases] = useState({});
@@ -94,6 +95,8 @@ export function Sidebar({ page, threadId, library, cases, chats, allowModel, onA
   const inventory = page.section === "cases";
   const searching = page.section === "search";
   const checking = page.section === "completeness";
+  const checkingPackage = page.section === "package-check";
+  const railSection = checkingPackage ? "package-check" : checking ? "checking" : searching ? "search" : inventory ? "cases" : "library";
   const resource = inventory ? cases : library;
   const rubricIds = rubricFilter === "*" ? null : new Set(
     rubricFilter === "" ? (rubrics ?? []).flatMap((rubric) => rubric.document_ids) :
@@ -205,7 +208,7 @@ export function Sidebar({ page, threadId, library, cases, chats, allowModel, onA
 
   return (
     <aside className="sidebar" data-open={open}>
-      <nav className="sidebar-rail" aria-label="Основные разделы" data-section={searching ? "search" : inventory ? "cases" : checking ? "checking" : "library"}>
+      <nav className="sidebar-rail" aria-label="Основные разделы" data-section={railSection}>
         <button ref={toggle} type="button" className="rail-control" onClick={() => setOpen(!open)}
           aria-controls="section-drawer" aria-expanded={open}
           aria-label={open ? "Свернуть боковую панель" : "Развернуть боковую панель"}
@@ -220,7 +223,7 @@ export function Sidebar({ page, threadId, library, cases, chats, allowModel, onA
             <Icon name="search" /><span className="rail-label">Поиск</span>
           </a>
           <a className="rail-control" href={libraryLink} aria-label="Библиотека" title="Библиотека"
-            aria-current={!inventory && !searching && !checking ? "true" : undefined} onClick={() => setOpen(true)}>
+            aria-current={railSection === "library" ? "true" : undefined} onClick={() => setOpen(true)}>
             <Icon name="library" /><span className="rail-label">Библиотека</span>
           </a>
           <a className="rail-control" href={inventoryUrl()} aria-label="Дела и опись" title="Дела и опись"
@@ -230,6 +233,10 @@ export function Sidebar({ page, threadId, library, cases, chats, allowModel, onA
           <a className="rail-control" href="#/completeness" aria-label="Проверка комплектности" title="Проверка комплектности"
             aria-current={checking ? "true" : undefined} onClick={selectItem}>
             <Icon name="completeness" /><span className="rail-label">Проверка комплектности</span>
+          </a>
+          <a className="rail-control" href="#/package-check" aria-label="Проверить комплект" title="Проверить комплект"
+            aria-current={checkingPackage ? "page" : undefined} onClick={selectItem}>
+            <Icon name="packageCheck" /><span className="rail-label">Проверить комплект</span>
           </a>
         </div>
         <button className="rail-control rail-settings" type="button" popoverTarget="sidebar-settings"
@@ -259,6 +266,7 @@ export function Sidebar({ page, threadId, library, cases, chats, allowModel, onA
         {(recognitionError || recognition.connectionError) && (
           <p className="request-error" role="alert">{recognitionError || recognition.connectionError}</p>
         )}
+        <RubricBatchControls documents={library.data} rubrics={rubrics} onRefresh={onRubricsRefresh} />
       </div>
       {open && <button className="drawer-backdrop" type="button" tabIndex={-1}
         aria-label="Закрыть боковую панель" onClick={close} />}

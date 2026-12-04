@@ -70,11 +70,12 @@ export function useResource(path, revision) {
   return { data: dataRevision === revision ? data : null, setData, error, retry };
 }
 
-export function searchLibrary(question, allowModel) {
+export function searchLibrary(question, allowModel, documentId) {
   const bareNumber = question.length < 400 && /^\d[\p{L}\d/-]*$/u.test(question) && !/^\d{4}-\d{2}-\d{2}$/.test(question);
   return sendJson(`${libraryUrl}/search`, "POST", {
     question: bareNumber ? `№${question}` : question,
     allow_model: allowModel,
+    document_id: documentId,
   });
 }
 

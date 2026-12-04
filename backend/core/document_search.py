@@ -25,6 +25,7 @@ DATE = re.compile(
     re.I,
 )
 LOOKUP = re.compile(r"\b(где|найди|найти|открой|покажи)\b", re.I)
+OVERVIEW = re.compile(r"о\s+ч[её]м(?:\s+(?:(?:этот|данный)\s+)?(?:документ|акт|приказ|постановление))?[\s?!.]*\Z", re.I)
 SIGNER = re.compile(r"\bкто\b.*\bподпис\w*|\bчья\s+подпись\b", re.I)
 PERSON_NAME = r"[А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-яё-]+"
 SIGNATURE = re.compile(
@@ -106,6 +107,16 @@ def make_excerpt(document: Document, page: int, fragments: list[Fragment]) -> Ex
         pdf_url=f"/api/v1/library/{document.entry.id}/pdf#page={page}",
         source_ids=tuple(fragment.fragment_id for fragment in fragments),
     )
+
+
+def document_opening(document: Document) -> list[Excerpt]:
+    if document.ocr is None:
+        return []
+    first_page = next((page for page in document.ocr.pages if page.number == 1), None)
+    if first_page is None:
+        return []
+    fragments = [fragment for fragment in first_page.fragments if fragment.text.strip()][:12]
+    return [make_excerpt(document, 1, fragments)] if fragments else []
 
 
 def search_windows(documents: list[Document]):
@@ -262,22 +273,26 @@ def search(library: dict[str, Document], request: SearchRequest) -> SearchResult
                 documents=cards, evidence=[evidence for _, evidence in signatures],
             )
 
-    excerpts = retrieve(documents, question)
+    overview = request.document_id is not None and OVERVIEW.fullmatch(question) is not None
+    excerpts = document_opening(documents[0]) if overview else retrieve(documents, question)
     if not excerpts:
         return SearchResult(
             status="no_evidence",
-            message="В доступном тексте нет подтверждающего фрагмента. Страница могла остаться непрочитанной.",
+            message=("В OCR выбранного документа нет текста первой страницы. Откройте оригинал для сверки." if overview
+                     else "В доступном тексте нет подтверждающего фрагмента. Страница могла остаться непрочитанной."),
             documents=cards if request.document_id or number or dated else [],
         )
-    message = "Найдены выдержки. Подтверждённый короткий ответ не сформирован."
+    message = ("Начало документа по распознанному тексту." if overview
+               else "Найдены выдержки. Подтверждённый короткий ответ не сформирован.")
     if request.allow_model:
-        answer, message = answer_with_model(question, excerpts, library)
+        answer, model_message = answer_with_model(question, excerpts, library)
         if answer:
             evidence = [span for span in excerpts if span.fragment_id == answer.fragment_id]
             return SearchResult(
                 status="answered", message="Ответ найден в источнике.", answer=answer.answer,
                 documents=[library[span.document_id].card() for span in evidence], evidence=evidence,
             )
+        message = f"{message} {model_message}" if overview else model_message
     ids = dict.fromkeys(span.document_id for span in excerpts)
     return SearchResult(
         status="excerpts", message=message, documents=[library[document_id].card() for document_id in ids], evidence=excerpts,
