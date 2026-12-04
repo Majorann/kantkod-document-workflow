@@ -4,7 +4,7 @@ import re
 import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryFile
+from tempfile import TemporaryFile
 from typing import Optional, Union
 from uuid import uuid4
 
@@ -33,10 +33,11 @@ from .core.filing import (
     CaseAssignment, CaseCreate, CaseDefinition, CaseInventory, CaseSettings, DuplicateCaseIndex,
     CaseSuggestion, assign, assigned_case, case_catalog, case_settings, create_case, inventory, suggest_case, update_case,
 )
-from .core.library import Document, DocumentCard, LibraryEntry, read_library, uploads_path
+from .core.library import Document, DocumentCard, LibraryEntry, read_library, scenario_uploads_path, uploads_path
 from .core.ocr import pdf_page_count
 from .core.recognition_queue import RecognitionQueue, RecognitionSettings, RecognitionStatus
 from .core.revisions import RevisionComparison, compare_revisions
+from .core.uploads import MAX_PDF_BYTES, staged_upload
 from .core.rubric_classification import AutoRubricRequest, RubricModelDisabled, RubricNeedsReview, classify_document
 from .core.rubrics import (
     DuplicateRubric,
@@ -47,6 +48,7 @@ from .core.rubrics import (
     list_groups,
     set_rubric,
 )
+from .scenarios.api import create_router
 from .schemas import AnalysisRequest, AnalysisResult, AnalysisState, DocumentReview, ReviewSummary
 
 
@@ -67,7 +69,6 @@ if fixture_path.is_file():
     mock_results[mock_result.dataset_id] = mock_result.model_copy(update={"mock": True})
 analyses: dict[str, AnalysisState] = {}
 failed_analyses: set[str] = set()
-MAX_PDF_BYTES = 100 * 1024 * 1024
 logger = logging.getLogger(__name__)
 
 
@@ -281,37 +282,22 @@ async def start_recognition(document_id: str) -> RecognitionStatus:
 
 @app.post("/api/v1/library", status_code=201)
 async def upload_document(request: Request, filename: str, case_id: str | None = None) -> DocumentCard:
+    return await save_pdf_upload(request, filename, case_id, uploads_path())
+
+
+async def save_pdf_upload(request: Request, filename: str, case_id: str | None, directory: Path) -> DocumentCard:
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=415, detail="Выберите PDF-файл.")
-    content_length = request.headers.get("content-length", "")
-    if content_length.isascii() and content_length.isdecimal() and int(content_length) > MAX_PDF_BYTES:
-        raise HTTPException(status_code=413, detail="Размер PDF превышает 100 МБ.")
     case = await run_in_threadpool(case_for_assignment, case_id) if case_id is not None else None
     title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", filename[:-4])[:100].strip(" .")
     title = title or "Документ"
     upload_id = uuid4().hex
-    directory = uploads_path()
     path = directory / f"{upload_id}_{title}.pdf"
     entry = LibraryEntry(id=f"upload-{upload_id}", title=title, pdf=path)
     document = Document(entry=entry, path=path, ocr=None)
-    size = 0
-    header = bytearray()
-    temporary_path = None
     try:
-        directory.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(dir=directory, suffix=".part", delete=False) as temporary:
-            temporary_path = Path(temporary.name)
-            async for chunk in request.stream():
-                size += len(chunk)
-                if size > MAX_PDF_BYTES:
-                    raise HTTPException(status_code=413, detail="Размер PDF превышает 100 МБ.")
-                header.extend(chunk[:max(0, 5 - len(header))])
-                if len(header) == 5 and header != b"%PDF-":
-                    raise HTTPException(status_code=415, detail="Файл не распознан как PDF.")
-                temporary.write(chunk)
-        if len(header) < 5:
-            raise HTTPException(status_code=415, detail="Файл не распознан как PDF.")
-        temporary_path.replace(path)
+        async with staged_upload(request, directory, MAX_PDF_BYTES, "PDF", b"%PDF-") as staged:
+            staged.replace(path)
         if case is not None:
             try:
                 assign(document, case)
@@ -320,9 +306,6 @@ async def upload_document(request: Request, filename: str, case_id: str | None =
                 raise HTTPException(status_code=503, detail="Не удалось прикрепить PDF к делу.") from None
     except OSError:
         raise HTTPException(status_code=503, detail="Не удалось сохранить PDF.") from None
-    finally:
-        if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
     recognition.wake()
     return document.card()
 
@@ -614,3 +597,10 @@ def file_document(document_id: str, assignment: CaseAssignment) -> CaseAssignmen
     except (OSError, ValueError, sqlite3.Error):
         raise HTTPException(status_code=503, detail="Не удалось сохранить назначение.") from None
     return assignment
+
+
+async def upload_scenario_pdf(request: Request, filename: str) -> DocumentCard:
+    return await save_pdf_upload(request, filename, None, scenario_uploads_path())
+
+
+app.include_router(create_router(upload_scenario_pdf))

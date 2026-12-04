@@ -1,0 +1,417 @@
+"""ASGI acceptance tests with synthetic originals and a stubbed DeepSeek transport."""
+
+import hashlib
+import json
+import os
+import time
+import unittest
+from contextlib import closing
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest.mock import patch
+from zipfile import ZipFile
+
+import pypdfium2 as pdfium
+from fastapi.testclient import TestClient
+
+from backend import deepseek, main
+from backend.checks.package_report import AMENDED_ACT_LABEL
+from backend.checks import test_package_report
+from backend.core.library import get_library
+from backend.scenarios.office import P, R, S, W
+
+API = "/api/v1/scenarios"
+
+
+def xml_namespace(value):
+    return value[1:-1]
+
+
+def office_zip(parts):
+    data = BytesIO()
+    with ZipFile(data, "w") as archive:
+        for name, value in parts.items():
+            archive.writestr(name, value)
+    return data.getvalue()
+
+
+def word(text):
+    return office_zip({
+        "word/document.xml": (
+            f'<w:document xmlns:w="{xml_namespace(W)}"><w:body>'
+            '<w:p><w:pPr><w:pStyle w:val="heading-local"/></w:pPr><w:r><w:t>Регламент</w:t></w:r></w:p>'
+            f'<w:tbl><w:tr><w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+            '</w:body></w:document>'
+        ),
+        "word/styles.xml": (
+            f'<w:styles xmlns:w="{xml_namespace(W)}"><w:style w:type="paragraph" w:styleId="heading-local">'
+            '<w:name w:val="Заголовок 1"/></w:style></w:styles>'
+        ),
+    })
+
+
+def workbook():
+    rel = xml_namespace(P)
+    sheet = xml_namespace(S)
+    relationships = xml_namespace(R)
+    return office_zip({
+        "xl/workbook.xml": (
+            f'<workbook xmlns="{sheet}" xmlns:r="{relationships}"><sheets>'
+            '<sheet name="Сроки" r:id="rId1"/></sheets></workbook>'
+        ),
+        "xl/_rels/workbook.xml.rels": (
+            f'<Relationships xmlns="{rel}"><Relationship Id="rId1" Type="{relationships}/worksheet"'
+            ' Target="worksheets/sheet1.xml"/></Relationships>'
+        ),
+        "xl/worksheets/sheet1.xml": (
+            f'<worksheet xmlns="{sheet}" xmlns:r="{relationships}"><sheetData><row r="2">'
+            '<c r="A2" t="inlineStr"><is><t>Предельный срок</t></is></c>'
+            '<c r="B2"><f>10+5</f><v>15</v></c><c r="C2"><f>WEBSERVICE("https://unused.invalid")</f></c>'
+            '</row></sheetData><tableParts><tablePart r:id="tab"/></tableParts></worksheet>'
+        ),
+        "xl/worksheets/_rels/sheet1.xml.rels": (
+            f'<Relationships xmlns="{rel}"><Relationship Id="tab" Type="{relationships}/table"'
+            ' Target="../tables/table1.xml"/></Relationships>'
+        ),
+        "xl/tables/table1.xml": f'<table xmlns="{sheet}" displayName="СрокиОтвета" ref="A2:C2"/>',
+    })
+
+
+def blank_pdf(path, page_count):
+    with closing(pdfium.PdfDocument.new()) as document:
+        for _ in range(page_count):
+            with closing(document.new_page(200, 200)):
+                pass
+        document.save(path)
+
+
+class ScenarioApiTest(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.manifest = self.root / "library.json"
+        self.entries = []
+        self.environment = patch.dict(os.environ, {
+            "KANTKOD_LIBRARY": str(self.manifest), "DEEPSEEK_MODE": "mock",
+            "DEEPSEEK_DATA_TRANSFER_APPROVED": "false", "DEEPSEEK_API_KEY": "",
+        })
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+        get_library.cache_clear()
+        self.addCleanup(get_library.cache_clear)
+        self.client = TestClient(main.app)
+        self.addCleanup(self.client.close)
+
+    def json(self, method, path, status=200, **kwargs):
+        response = self.client.request(method, API + path, **kwargs)
+        self.assertEqual(response.status_code, status, response.text)
+        return response.json()
+
+    def upload(self, filename, data):
+        return self.json("POST", "/documents", 201, params={"filename": filename}, content=data)
+
+    def pdf(self, doc_id, pages, total_pages=None):
+        path = self.root / f"{doc_id}.pdf"
+        blank_pdf(path, total_pages or len(pages))
+        ocr = {
+            "source": path.name, "engine": "synthetic", "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "pages": [{
+                "number": page, "fragments": [
+                    {"fragment_id": f"{doc_id}-{page}-{line}", "line": line, "text": value}
+                    for line, value in enumerate(lines, 1)
+                ],
+            } for page, lines in enumerate(pages, 1)],
+        }
+        ocr_path = self.root / f"{doc_id}.ocr.json"
+        ocr_path.write_text(json.dumps(ocr, ensure_ascii=False), encoding="utf-8")
+        self.entries.append({"id": doc_id, "title": doc_id, "pdf": path.name, "ocr": ocr_path.name})
+        self.manifest.write_text(json.dumps(self.entries, ensure_ascii=False), encoding="utf-8")
+        get_library.cache_clear()
+        return path
+
+    def start(self, **payload):
+        return self.json("POST", "/runs", 202, json=payload)["id"]
+
+    def wait(self, run_id):
+        until = time.monotonic() + 8
+        while time.monotonic() < until:
+            run = self.json("GET", f"/runs/{run_id}")
+            if run["state"] in ("completed", "cancelled", "failed"):
+                return run
+            time.sleep(.015)
+        self.fail(f"Run {run_id} did not finish")
+
+    def result(self, **payload):
+        run = self.wait(self.start(**payload))
+        self.assertEqual(run["state"], "completed", run)
+        return run["result"]
+
+    def test_scoped_search_same_titles_and_safe_source(self):
+        first = self.upload("Инструкция.docx", word(
+            "Срок ответа 15 дней. &lt;img src=x onerror=alert(1)&gt; [click](https://bad.invalid)"
+        ))
+        second = self.upload("Инструкция.docx", word("Срок ответа 30 дней."))
+        ids = [first["id"], second["id"]]
+        self.assertNotEqual(*ids)
+        hints = self.json("POST", "/attachments", json={"document_ids": [first["id"]]})
+        self.assertEqual([item["id"] for item in hints], [first["id"]])
+        self.assertEqual(hints[0]["mention"], first["mention"])
+        heading = self.result(document_ids=[first["id"]], query="Регламент")["sources"][0]
+        self.assertEqual(heading["location"]["element"], "heading")
+        with patch("backend.deepseek._request") as model:
+            one = self.result(document_ids=ids, query=f"Какой срок ответа указан в {first['mention']}?",
+                              permissions={"allow_model": True})
+            both = self.result(document_ids=ids, query="Какой срок ответа?")
+            multiple = self.result(document_ids=ids, mention_ids=ids, query="Срок ответа в @Инструкция")
+            model.assert_not_called()
+        self.assertEqual({source["document_id"] for source in one["sources"]}, {ids[0]})
+        for result in (both, multiple):
+            self.assertEqual({source["document_id"] for source in result["sources"]}, set(ids))
+        self.assertNotIn("<img", one["markdown"])
+        self.assertNotIn("](https://bad.invalid)", one["markdown"])
+        source = one["sources"][0]
+        self.assertEqual(source["location"]["element"], "table_cell")
+        self.assertIsNone(source["pdf_url"])
+        self.assertEqual(self.client.get(source["original_url"]).status_code, 200)
+        for payload, code in (
+            ({"document_ids": ids, "query": "Какой срок @{unknown}?"}, 422),
+            ({"document_ids": ids, "query": "Срок @{bad/id}"}, 422),
+            ({"document_ids": ids, "query": "Срок @123"}, 422),
+            ({"document_ids": ["unknown"], "query": "Срок?"}, 404),
+            ({"document_ids": ids, "query": "Срок в @Инструкция?"}, 422),
+        ):
+            self.json("POST", "/runs", code, json=payload)
+        empty = self.result(query="Срок?")
+        self.assertFalse(empty["sources"])
+        self.assertIn("Прикрепите", empty["summary"])
+
+    def test_search_reads_native_pdf_and_rejects_malformed_office(self):
+        buffer = BytesIO()
+        raw = pdfium.raw
+        with closing(pdfium.PdfDocument.new()) as original, closing(original.new_page(200, 200)) as page:
+            text = "Response deadline 15 days"
+            with closing(pdfium.PdfTextObj(raw.FPDFPageObj_NewTextObj(original, b"Helvetica", 12), pdf=original)) as obj:
+                encoded = (raw.FPDF_WCHAR * (len(text) + 1))(*(ord(char) for char in text))
+                self.assertTrue(raw.FPDFText_SetText(obj, encoded))
+                raw.FPDFPageObj_Transform(obj, 1, 0, 0, 1, 12, 150)
+                page.insert_obj(obj)
+            page.gen_content()
+            original.save(buffer)
+        card = self.upload("Native.pdf", buffer.getvalue())
+        result = self.result(document_ids=[card["id"]], query="Response deadline")
+        self.assertEqual(len(result["sources"]), 1)
+        source = result["sources"][0]
+        self.assertEqual((source["origin"], source["quote"], source["location"]["page"]), ("native_text", text, 1))
+
+        unsafe_xml = office_zip({"word/document.xml": '<!DOCTYPE r [<!ENTITY x SYSTEM "file:///test">]><r>&x;</r>'})
+        self.json("POST", "/documents", 422, params={"filename": "Malformed.docx"}, content=unsafe_xml)
+
+    def test_short_model_uses_only_approved_sources_and_checks_quotes(self):
+        first = self.upload("Инструкция.docx", word("Ответ направляется в течение 15 дней."))
+        second = self.upload("Проект.docx", word("Ответ направляется в течение 90 дней."))
+        args = dict(document_ids=[first["id"], second["id"]], mention_ids=[first["id"]], query="Как направляется ответ?")
+        local = self.result(**args)
+        source = local["sources"][0]
+        approved = {"allow_model": True, "excerpt_ids": [source["id"]]}
+        env = {"DEEPSEEK_MODE": "live", "DEEPSEEK_DATA_TRANSFER_APPROVED": "true", "DEEPSEEK_API_KEY": "synthetic"}
+        with patch.dict(os.environ, env), patch("backend.deepseek._request") as transport:
+            unapproved = self.result(**args, permissions={"allow_model": True})
+            self.assertEqual(unapproved["ai"][0]["state"], "declined")
+            transport.assert_not_called()
+            transport.return_value = deepseek.ModelResponse(mock=False, data={"citations": [{
+                "fragment_id": source["id"], "quote": "90 дней",
+            }]})
+            invalid = self.result(**args, permissions=approved)
+            self.assertEqual(invalid["ai"][0]["state"], "failed")
+            self.assertFalse(any(row["status"] == "confirmed" for row in invalid["findings"]))
+            payload = transport.call_args.args[0]
+            self.assertEqual([fragment["fragment_id"] for fragment in payload["fragments"]], [source["id"]])
+            self.assertNotIn("90 дней", payload["fragments"][0]["text"])
+            transport.return_value = deepseek.ModelResponse(mock=False, data={"citations": [{
+                "fragment_id": source["id"], "quote": "15 дней",
+            }]})
+            valid = self.result(**args, permissions=approved)
+            self.assertEqual(valid["findings"][0]["detail"], "15 дней")
+            self.assertEqual(valid["findings"][0]["source_ids"], [source["id"]])
+
+    def test_office_summary_formulas_and_mixed_custom_persistence(self):
+        xlsx = self.upload("Реестр.xlsx", workbook())
+        docx = self.upload("Регламент.docx", word("Подготовить ответ в течение 10 дней."))
+        draft = {
+            "title": "Сроки", "formats": ["pdf", "docx", "xlsx"], "operations": [
+                {"id": "search"}, {"id": "summary", "topics": ["deadlines"]}, {"id": "spelling"},
+            ],
+        }
+        saved = self.json("POST", "/custom", 201, json=draft)
+        scenario_id = saved["id"]
+        draft["title"] = "Контроль сроков"
+        self.json("PUT", f"/custom/{scenario_id}", json=draft)
+        self.assertEqual(self.json("GET", f"/custom/{scenario_id}")["title"], draft["title"])
+        args = dict(scenario_id=scenario_id, document_ids=[xlsx["id"], docx["id"]], query="Предельный срок")
+        first = self.result(**args)
+        second = self.result(**args)
+        cached = next(source for source in first["sources"]
+                      if source["location"].get("cell") == "B2")
+        self.assertEqual(cached["quote"], "15")
+        self.assertEqual(cached["location"], {
+            "kind": "xlsx", "sheet": "Сроки", "cell": "B2", "table": "СрокиОтвета",
+        })
+        self.assertEqual(cached["cell_value"], {
+            "formula": "=10+5", "cached_value": "15", "value_type": "n", "value": None,
+        })
+        self.assertEqual(first["sources"], second["sources"])
+        self.assertTrue(any(row["topic"] == "deadlines" and cached["id"] in row["source_ids"]
+                            for row in first["findings"]))
+        spelling = next(row for row in first["coverage"] if row["operation"] == "spelling")
+        self.assertEqual({row["state"] for row in spelling["documents"]}, {"skipped"})
+        response = self.client.delete(f"{API}/custom/{scenario_id}")
+        self.assertEqual(response.status_code, 204)
+        self.json("POST", "/runs", 404, json=args)
+
+    def test_package_relationships_and_spelling_coverage(self):
+        example = test_package_report.PackageReportAmendmentsTest()
+        self.pdf("act703", [example.amendment()])
+        self.pdf("act432", [example.previous])
+        self.pdf("damaged", [example.amendment("№ 75?0")])
+        before = self.result(scenario_id="package", document_ids=["act703"])
+        self.assertTrue(any(row["status"] == "not_found" and "432" in row["title"] for row in before["findings"]))
+        result = self.result(scenario_id="package", document_ids=["act703", "act432"])
+        confirmed = next(row for row in result["findings"] if row["status"] == "confirmed" and "432" in row["title"])
+        by_source = {source["id"]: source for source in result["sources"]}
+        self.assertEqual({by_source[key]["document_id"] for key in confirmed["source_ids"]}, {"act703", "act432"})
+        self.assertTrue(any(action["type"] == "attach_missing" and "855" in action["label"]
+                            for action in result["actions"]))
+        damaged = self.result(scenario_id="package", document_ids=["damaged", "act432"])
+        self.assertTrue(any(row["title"] == AMENDED_ACT_LABEL and row["status"] == "needs_review"
+                            for row in damaged["findings"]))
+        self.assertFalse(any(action["type"] == "attach_missing" for action in damaged["actions"]))
+        spelling = self.result(scenario_id="spelling", document_ids=["act703"])
+        self.assertEqual(spelling["coverage"][0]["documents"][0]["skipped_pages"][0]["page"], 1)
+        self.assertEqual(spelling["operations"][0]["state"], "unavailable")
+        self.assertFalse(any(row["original_word"] for row in spelling["findings"]))
+        self.assertEqual(self.client.get("/api/v1/library/act703/pdf").status_code, 200)
+        legacy = self.client.post("/api/v1/package-report", json={"document_ids": ["act703", "act432"]})
+        self.assertEqual(legacy.status_code, 200)
+        original = (self.root / "act703.pdf").read_bytes()
+        added = self.upload("Синтетический PDF.pdf", original)
+        self.assertEqual(added["format"], "pdf")
+        self.assertEqual(self.client.get(added["original_url"]).content, original)
+        self.assertEqual(self.client.get(f"/api/v1/library/{added['id']}/pdf").content, original)
+
+    def full_permissions(self, card):
+        return {"allow_model": True, "full_text": {
+            "document_id": card["id"], "version": card["version"], "approved": True,
+        }}
+
+    def test_full_review_coverage_block_error_and_version_consent(self):
+        path = self.pdf("long", [[f"Срок выполнения {n} дней." for n in range(1, 63)],
+                                 [f"Срок выполнения {n} дней." for n in range(63, 76)]], total_pages=3)
+        card = self.json("GET", "/documents/long")
+        seen = []
+        fail_block = True
+
+        def provider(data, instructions, max_tokens):
+            fragments = data["fragments"]
+            if fragments[0]["fragment_id"].startswith("fact-"):
+                cites = [
+                    {"fragment_id": item["fragment_id"], "quote": json.loads(item["text"])["quote"]}
+                    for item in fragments
+                ]
+                return deepseek.ModelResponse(mock=False, data={"findings": [{
+                    "category": "dates_deadlines", "description": "Сроки могут различаться.", "citations": cites[:2],
+                }]})
+            seen.extend(item["text"] for item in fragments)
+            if fail_block and any(item["text"] == "Срок выполнения 44 дней." for item in fragments):
+                raise deepseek.ModelUnavailable("synthetic block failure")
+            first = fragments[0]
+            return deepseek.ModelResponse(mock=False, data={"findings": [], "facts": [{
+                "kind": "deadline", "key": "срок выполнения",
+                "citation": {"fragment_id": first["fragment_id"], "quote": first["text"]},
+            }]})
+
+        args = dict(scenario_id="full_ai", document_ids=["long"], query="Только одно предложение",
+                    parameters=[{"id": "full_ai", "categories": ["dates_deadlines"]}])
+        env = {"DEEPSEEK_MODE": "live", "DEEPSEEK_DATA_TRANSFER_APPROVED": "true", "DEEPSEEK_API_KEY": "synthetic"}
+        with patch.dict(os.environ, env), patch("backend.deepseek._request", side_effect=provider) as transport:
+            invalid = self.full_permissions(card)
+            invalid["full_text"]["approved"] = "true"
+            self.json("POST", "/runs", 422, json={**args, "permissions": invalid})
+            no_consent = self.result(**args, permissions={"allow_model": True})
+            self.assertEqual(no_consent["ai"][0]["state"], "declined")
+            transport.assert_not_called()
+            result = self.result(**args, permissions=self.full_permissions(card))
+            self.assertEqual(len(set(seen)), 75)
+            self.assertEqual(result["ai"][0]["state"], "partial")
+            coverage = result["coverage"][0]
+            self.assertEqual((coverage["blocks_total"], coverage["blocks_processed"]), (3, 2))
+            self.assertEqual(coverage["cross_check"], "partial")
+            self.assertEqual(coverage["cross_groups_processed"], 1)
+            doc = coverage["documents"][0]
+            self.assertEqual((doc["total_pages"], doc["text_pages"]), (3, 2))
+            self.assertEqual((doc["fully_processed_pages"], doc["partially_processed_pages"]), (1, 1))
+            self.assertIn(3, {page["page"] for page in doc["skipped_pages"]})
+            self.assertEqual(coverage["skipped_blocks"][0]["index"], 2)
+            self.assertEqual(len([row for row in result["findings"] if row["status"] == "potential"]), 1)
+            fail_block = False
+            full = self.result(**args, permissions=self.full_permissions(card))["coverage"][0]
+            self.assertEqual((full["blocks_processed"], full["cross_check"]), (3, "completed"))
+            self.assertEqual(full["documents"][0]["fully_processed_pages"], 2)
+
+            transport.reset_mock()
+            blank_pdf(path, 4)
+            self.assertEqual(self.client.get(card["original_url"]).status_code, 409)
+            stale = self.result(**args, permissions=self.full_permissions(card))
+            self.assertEqual(stale["ai"][0]["state"], "declined")
+            transport.assert_not_called()
+
+    def test_cancellation_keeps_completed_block(self):
+        self.pdf("long", [[f"Положение {n}." for n in range(90)]])
+        card = self.json("GET", "/documents/long")
+        second_started = Event()
+        release = Event()
+        attempts = 0
+
+        def provider(data, instructions, max_tokens):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 2:
+                second_started.set()
+                if not release.wait(5):
+                    raise deepseek.ModelUnavailable("test timed out")
+            return deepseek.ModelResponse(mock=False, data={"findings": [], "facts": []})
+
+        env = {"DEEPSEEK_MODE": "live", "DEEPSEEK_DATA_TRANSFER_APPROVED": "true", "DEEPSEEK_API_KEY": "synthetic"}
+        with patch.dict(os.environ, env), patch("backend.deepseek._request", side_effect=provider):
+            run_id = self.start(scenario_id="full_ai", document_ids=["long"], permissions=self.full_permissions(card))
+            try:
+                self.assertTrue(second_started.wait(5))
+                running = self.json("GET", f"/runs/{run_id}")
+                self.assertEqual(running["result"]["coverage"][0]["blocks_processed"], 1)
+                self.assertEqual(self.json("POST", f"/runs/{run_id}/cancel")["state"], "cancelling")
+            finally:
+                release.set()
+            final = self.wait(run_id)
+            self.assertEqual(final["state"], "cancelled")
+            self.assertEqual(final["result"]["coverage"][0]["blocks_processed"], 2)
+            self.assertEqual(attempts, 2)
+
+    def test_wizard_only_proposes_valid_config_and_rejects_document_input(self):
+        draft = {"title": "Сроки", "formats": ["pdf"], "operations": [{"id": "summary", "topics": ["deadlines"]}]}
+        request = {"description": "Выделить сроки", "allow_model": True}
+        self.assertEqual(self.json("POST", "/wizard", json=request)["state"], "unavailable")
+        self.json("POST", "/wizard", 422, json={**request, "document_ids": ["one"]})
+        env = {"DEEPSEEK_MODE": "live", "DEEPSEEK_DATA_TRANSFER_APPROVED": "true", "DEEPSEEK_API_KEY": "synthetic"}
+        with patch.dict(os.environ, env), patch("backend.deepseek._request") as transport:
+            transport.return_value = deepseek.ModelResponse(mock=False, data=draft)
+            result = self.json("POST", "/wizard", json=request)
+            self.assertEqual(result["state"], "draft")
+            outbound = transport.call_args.args[0]
+            self.assertEqual(set(outbound), {"description", "operations"})
+            bad = {**draft, "operations": [{"id": "arbitrary_shell"}]}
+            transport.return_value = deepseek.ModelResponse(mock=False, data=bad)
+            self.assertEqual(self.json("POST", "/wizard", json=request)["state"], "invalid_response")
+        self.assertEqual(self.json("GET", "/custom"), [])
+        self.assertFalse((self.root / "scenarios.json").exists())

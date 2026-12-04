@@ -59,29 +59,41 @@ class Document:
         )
 
 
-def load_library(manifest: Path) -> dict[str, Document]:
+def read_entries(manifest: Path) -> dict[str, LibraryEntry]:
     if not manifest.is_file():
         return {}
     entries = TypeAdapter(list[LibraryEntry]).validate_json(manifest.read_text(encoding="utf-8-sig"))
-    documents = {}
+    result = {}
     for entry in entries:
-        if entry.id in documents:
+        if entry.id in result:
             raise ValueError(f"Повторяется ID документа {entry.id}.")
-        pdf_path = (manifest.parent / entry.pdf).resolve()
-        if not pdf_path.is_file() or pdf_path.suffix.lower() != ".pdf":
-            raise ValueError(f"Недоступен PDF документа {entry.id}.")
-        ocr = None
-        if entry.ocr is not None:
-            ocr_path = manifest.parent / entry.ocr
+        result[entry.id] = entry
+    return result
+
+
+def entry_document(manifest: Path, entry: LibraryEntry, *, with_ocr=True, allow_unavailable=False) -> Document:
+    pdf_path = (manifest.parent / entry.pdf).resolve()
+    if not allow_unavailable and (not pdf_path.is_file() or pdf_path.suffix.lower() != ".pdf"):
+        raise ValueError(f"Недоступен PDF документа {entry.id}.")
+    ocr = None
+    if with_ocr and entry.ocr is not None:
+        ocr_path = manifest.parent / entry.ocr
+        if allow_unavailable:
+            try:
+                ocr_file, pdf_file = ocr_path.stat(), pdf_path.stat()
+                stamp = (ocr_file.st_mtime_ns, ocr_file.st_size, pdf_file.st_mtime_ns, pdf_file.st_size)
+                ocr = read_generated_ocr(ocr_path, pdf_path, stamp)
+            except OSError:
+                pass
+        else:
             ocr = DocumentOcr.model_validate_json(ocr_path.read_text(encoding="utf-8-sig"))
-            digest = hashlib.sha256()
-            with pdf_path.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(chunk)
-            if digest.hexdigest() != ocr.sha256:
+            if not matches_original(ocr, pdf_path):
                 raise ValueError(f"Разбор OCR относится к другой версии PDF документа {entry.id}.")
-        documents[entry.id] = Document(entry=entry, path=pdf_path, ocr=ocr)
-    return documents
+    return Document(entry=entry, path=pdf_path, ocr=ocr)
+
+
+def load_library(manifest: Path) -> dict[str, Document]:
+    return {entry.id: entry_document(manifest, entry) for entry in read_entries(manifest).values()}
 
 
 @lru_cache(maxsize=1)
@@ -89,14 +101,18 @@ def get_library() -> dict[str, Document]:
     return load_library(library_path())
 
 
-def include_uploads(documents: dict[str, Document]) -> dict[str, Document]:
+def include_uploads(documents: dict[str, Document], *, ids=None) -> dict[str, Document]:
     documents = documents.copy()
-    for path in sorted(uploads_path().glob("*.pdf")):
-        upload_id, separator, title = path.stem.partition("_")
-        if not separator or not title or not path.is_file():
-            continue
-        entry = LibraryEntry(id=f"upload-{upload_id}", title=title, pdf=path)
-        documents.setdefault(entry.id, Document(entry=entry, path=path, ocr=None))
+    for directory in (uploads_path(), scenario_uploads_path()):
+        for path in sorted(directory.glob("*.pdf")):
+            upload_id, separator, title = path.stem.partition("_")
+            if not separator or not title or not path.is_file():
+                continue
+            document_id = f"upload-{upload_id}"
+            if ids is not None and document_id not in ids:
+                continue
+            entry = LibraryEntry(id=document_id, title=title, pdf=path)
+            documents.setdefault(entry.id, Document(entry=entry, path=path, ocr=None))
     return documents
 
 
@@ -104,19 +120,29 @@ def uploads_path() -> Path:
     return library_path().parent.resolve() / "uploads"
 
 
+def scenario_uploads_path() -> Path:
+    local = library_path().parent.resolve()
+    data = ROOT / "data" if local.is_relative_to(ROOT) else local
+    return data / "scenario-uploads"
+
+
 def generated_ocr_path(document_id: str) -> Path:
     return library_path().parent / "ocr" / f"{document_id}.json"
+
+
+def matches_original(result: DocumentOcr, pdf: Path) -> bool:
+    digest = hashlib.sha256()
+    with pdf.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return result.sha256 == digest.hexdigest()
 
 
 @lru_cache(maxsize=1024)
 def read_generated_ocr(path: Path, pdf: Path, stamp: tuple[int, ...]) -> Optional[DocumentOcr]:
     try:
-        result = DocumentOcr.model_validate_json(path.read_bytes())
-        digest = hashlib.sha256()
-        with pdf.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-        return result if result.sha256 == digest.hexdigest() else None
+        result = DocumentOcr.model_validate_json(path.read_text(encoding="utf-8-sig"))
+        return result if matches_original(result, pdf) else None
     except (OSError, ValueError):
         return None
 
@@ -143,6 +169,17 @@ def include_generated_ocr(documents: dict[str, Document]) -> dict[str, Document]
 
 def read_library() -> dict[str, Document]:
     return include_generated_ocr(include_uploads(get_library()))
+
+
+def read_selected_library(attached: set[str], selected: set[str]) -> dict[str, Document]:
+    manifest = library_path()
+    documents = {
+        key: entry_document(manifest, entry, with_ocr=key in selected, allow_unavailable=True)
+        for key, entry in read_entries(manifest).items() if key in attached and entry.pdf.suffix.lower() == ".pdf"
+    }
+    documents = include_uploads(documents, ids=attached)
+    documents.update(include_generated_ocr({key: doc for key, doc in documents.items() if key in selected}))
+    return documents
 
 
 def library_path() -> Path:
