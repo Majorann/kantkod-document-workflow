@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { DocumentStatus } from "./document-status.jsx";
 import {
-  DocumentDate, libraryUrl, pdfLabel, pdfPage, PdfLink, RequestError, sendJson, SourceLink, uploadPdf, useResource,
+  DocumentDate, libraryUrl, pdfLabel, pdfPage, PdfLink, RequestError, sendJson, uploadPdf, useResource,
 } from "./ui.jsx";
 import "./package-check.css";
 
 const endpoint = "/api/v1/package-report";
+const amendedActLabel = "Изменяемый акт";
+const nextStepOrder = { mentioned: 0, needs_review: 1, matched: 2 };
 const findingLabels = { mismatch: "Расхождение", needs_review: "Нужна сверка" };
 const linkLabels = { matched: "Найдена связь", mentioned: "Упоминание", needs_review: "Нужна сверка" };
 const coverageLabels = { checked: "Текст на всех страницах", partial: "OCR неполный", not_checked: "OCR недоступен" };
@@ -71,14 +73,14 @@ function SavedFiles({ documents, disabled, onAdd }) {
   );
 }
 
-function Citations({ evidence, showPage }) {
+function Citations({ evidence, showLinks = true }) {
   return (
     <div className="package-columns">
       {evidence.map((source, index) => (
         <div className="source package-evidence" key={source.fragment_id + "-" + index}>
           <p className="source-label">{pdfLabel(source.title)} · стр. {source.page}</p>
           <blockquote>{source.quote}</blockquote>
-          <SourceLink source={source} showPage={showPage}>Открыть стр. {source.page}</SourceLink>
+          {showLinks && <PdfLink href={pdfPage(source)} className="button secondary">Открыть стр. {source.page}</PdfLink>}
         </div>
       ))}
     </div>
@@ -90,19 +92,49 @@ function evidenceKey(item) {
     JSON.stringify([document_id, page, quote])).sort()]);
 }
 
-function ReportLinkRow({ item, showPage }) {
+function ReportLinkRow({ item }) {
   return (
     <details>
       <summary>{linkLabels[item.state]} · {item.label}</summary>
       <div className="package-relationship-content">
         <p>{item.reason}</p>
-        <Citations evidence={item.evidence} showPage={showPage} />
+        <Citations evidence={item.evidence} />
       </div>
     </details>
   );
 }
 
-function DeadlineCheck({ documents, reportVersion, showPage }) {
+function PackageNextSteps({ links, disabled, onAdd }) {
+  const steps = links.filter(({ label }) => label === amendedActLabel)
+    .sort((first, second) => nextStepOrder[first.state] - nextStepOrder[second.state]);
+
+  return (
+    <section className="surface card package-result" aria-labelledby="package-next-steps-title">
+      <h2 id="package-next-steps-title">Что сделать дальше</h2>
+      {!steps.length && <p className="muted">В доступном тексте не найдены прямые отсылки к изменяемым актам.</p>}
+      {steps.map((item) => {
+        const [source] = item.evidence;
+        const needsReview = item.state === "needs_review";
+        return (
+          <article className="package-result" key={source.fragment_id}>
+            <div className="actions">
+              <h3>{needsReview
+                ? <PdfLink href={pdfPage(source)} className="text-link">Сверьте реквизиты на стр. {source.page}</PdfLink>
+                : item.reason}</h3>
+              {item.state === "mentioned" && (
+                <button type="button" className="button secondary" disabled={disabled} onClick={onAdd}>Добавить PDF</button>
+              )}
+            </div>
+            {needsReview && <p>{item.reason}</p>}
+            <Citations evidence={item.evidence} showLinks={!needsReview} />
+          </article>
+        );
+      })}
+    </section>
+  );
+}
+
+function DeadlineCheck({ documents, reportVersion }) {
   const [selection, setSelection] = useState({ draft: "", instruction: "" });
   const [confirmed, setConfirmed] = useState(null);
   const [result, setResult] = useState(null);
@@ -177,23 +209,25 @@ function DeadlineCheck({ documents, reportVersion, showPage }) {
           </h3>
           <p>{current.data.reason}</p>
           {current.data.status !== "match" && <p>{current.data.next_action}</p>}
-          {evidence.length > 0 && <Citations evidence={evidence} showPage={showPage} />}
+          {evidence.length > 0 && <Citations evidence={evidence} />}
         </div>
       )}
     </section>
   );
 }
 
-function PackageReport({ report, sending, showPage }) {
+function PackageReport({ report, sending }) {
   const withTotal = report.documents.filter((file) => file.total_pages !== null);
   const totalPages = withTotal.reduce((sum, file) => sum + file.total_pages, 0);
   const textPages = withTotal.reduce((sum, file) => sum + file.text_pages, 0);
   const unknownTotals = report.documents.length - withTotal.length;
-  const confirmed = report.links.filter((link) => link.state === "matched");
+  const otherLinks = report.links.filter(({ label }) => label !== amendedActLabel);
+  const confirmed = otherLinks.filter((link) => link.state === "matched");
+  const confirmedCount = report.links.filter((link) => link.state === "matched").length;
   const findings = report.findings.filter((item) => item.state === "mismatch");
   const reviewFindings = report.findings.filter((item) => item.state === "needs_review");
   const findingKeys = new Set(report.findings.map(evidenceKey));
-  const openLinks = report.links.filter((link) => link.state !== "matched" && !findingKeys.has(evidenceKey(link)));
+  const openLinks = otherLinks.filter((link) => link.state !== "matched" && !findingKeys.has(evidenceKey(link)));
   const reviewLinks = openLinks.filter((link) => link.state === "needs_review");
   const mentions = openLinks.filter((link) => link.state === "mentioned");
   const model = report.deepseek;
@@ -208,21 +242,21 @@ function PackageReport({ report, sending, showPage }) {
         </div>
         <div>
           <h3>Что проверили</h3>
-          <p>Искали в доступном OCR ссылки на акты и отсылки к приложениям. Подтверждённых связей · {confirmed.length}.</p>
+          <p>Искали в доступном OCR ссылки на акты и отсылки к приложениям. Подтверждённых связей · {confirmedCount}.</p>
           <p>{report.deadline_comparisons
             ? "Сравнений срока подготовки ответа · " + report.deadline_comparisons + "."
             : "Для сравнения срока подготовки ответа не нашлось сопоставимых пунктов."}</p>
         </div>
         <div className="package-result">
           <h3>Что требует сверки</h3>
-          {!reviewLinks.length && !reviewFindings.length && !mentions.length && <p className="muted">Открытых вопросов в выполненных проверках не найдено.</p>}
-          {reviewLinks.map((item, index) => <ReportLinkRow key={"review-" + index} item={item} showPage={showPage} />)}
+          {!reviewLinks.length && !reviewFindings.length && !mentions.length && <p className="muted">Дополнительных вопросов в выполненных проверках не найдено.</p>}
+          {reviewLinks.map((item, index) => <ReportLinkRow key={"review-" + index} item={item} />)}
           {reviewFindings.map((item, index) => (
             <details key={"finding-" + index}>
               <summary>Нужна сверка · {item.label}</summary>
               <div className="package-relationship-content">
                 <p>{item.source === "deepseek" && <strong>Гипотеза DeepSeek. </strong>}{item.reason}</p>
-                <Citations evidence={item.evidence} showPage={showPage} />
+                <Citations evidence={item.evidence} />
               </div>
             </details>
           ))}
@@ -232,7 +266,7 @@ function PackageReport({ report, sending, showPage }) {
               <div className="package-relationship-content">
                 <p className="muted">Проверьте реквизиты, если эти документы должны входить в комплект.</p>
                 {mentions.map((item, index) => (
-                  <ReportLinkRow key={"mention-" + index} item={item} showPage={showPage} />
+                  <ReportLinkRow key={"mention-" + index} item={item} />
                 ))}
               </div>
             </details>
@@ -256,14 +290,16 @@ function PackageReport({ report, sending, showPage }) {
           <article className="package-result" key={item.label + "-" + index}>
             <h3 className="check-status mismatch">{findingLabels[item.state]} · {item.label}</h3>
             <p>{item.reason}</p>
-            <Citations evidence={item.evidence} showPage={showPage} />
+            <Citations evidence={item.evidence} />
           </article>
         ))}
       </section>
       <section className="surface card package-result" aria-labelledby="package-relationships-title">
         <h2 id="package-relationships-title">Подтверждённые связи</h2>
-        {!confirmed.length && <p className="muted">В доступном тексте связи не подтверждены.</p>}
-        {confirmed.map((item, index) => <ReportLinkRow key={"confirmed-" + index} item={item} showPage={showPage} />)}
+        {!confirmed.length && <p className="muted">{confirmedCount
+          ? "Связи с изменяемыми актами показаны в блоке «Что сделать дальше»."
+          : "В доступном тексте связи не подтверждены."}</p>}
+        {confirmed.map((item, index) => <ReportLinkRow key={"confirmed-" + index} item={item} />)}
       </section>
     </>
   );
@@ -279,15 +315,12 @@ export function PackageCheck({ library, recognition }) {
   const [attempt, setAttempt] = useState(0);
   const [sending, setSending] = useState(false);
   const [semanticError, setSemanticError] = useState("");
-  const [preview, setPreview] = useState(null);
   const picker = useRef(null);
   const uploadLock = useRef(false);
   const requestedOCR = useRef(new Set());
   const requestedReport = useRef(null);
   const modelRequest = useRef(null);
   const requestedModelVersion = useRef(null);
-  const previewHeading = useRef(null);
-  const previewTrigger = useRef(null);
   const currentDocuments = new Map(library.data?.map((document) => [document.id, document]));
   const documents = files.map((document) => currentDocuments.get(document.id) ?? document);
   const saved = (library.data ?? []).filter(({ id }) => !files.some((file) => file.id === id));
@@ -306,11 +339,6 @@ export function PackageCheck({ library, recognition }) {
   useEffect(() => () => {
     modelRequest.current?.abort();
   }, []);
-  useEffect(() => {
-    if (!preview) return;
-    previewHeading.current?.focus({ preventScroll: true });
-    previewHeading.current?.scrollIntoView({ block: "nearest" });
-  }, [preview]);
 
   useEffect(() => {
     if (uploading || !recognition.status) return;
@@ -364,7 +392,6 @@ export function PackageCheck({ library, recognition }) {
 
   function changeFiles(nextFiles) {
     setFiles(nextFiles);
-    setPreview(null);
     setSemanticError("");
   }
 
@@ -436,15 +463,9 @@ export function PackageCheck({ library, recognition }) {
     });
   }, [automaticVersion, checking, documentIds, uploading, waitingForOCR]);
 
-  function showPage(source) {
-    if (navigator.pdfViewerEnabled === false) return false;
-    previewTrigger.current = window.document.activeElement;
-    setPreview({ href: pdfPage(source), page: source.page, title: pdfLabel(source.title) });
-    return true;
-  }
-
   const empty = documents.length === 0;
   const visibleReport = !waitingForOCR || sending ? currentReport : null;
+  const chooseFiles = () => picker.current?.click();
 
   return (
     <section className="package-check" aria-labelledby="package-check-title">
@@ -471,7 +492,7 @@ export function PackageCheck({ library, recognition }) {
         }}>
         <div className="actions">
           <button type="button" className={"button " + (empty ? "primary" : "secondary")} disabled={controlsDisabled}
-            onClick={() => picker.current?.click()}>
+            onClick={chooseFiles}>
             {empty ? "Загрузить комплект PDF" : "Добавить PDF"}
           </button>
           {empty && <p className="muted">Выберите файлы или перетащите PDF сюда.</p>}
@@ -484,6 +505,9 @@ export function PackageCheck({ library, recognition }) {
       {library.error && <RequestError message={library.error} retry={library.retry} />}
       {!empty && (
         <>
+          {visibleReport && (
+            <PackageNextSteps links={visibleReport.links} disabled={controlsDisabled} onAdd={chooseFiles} />
+          )}
           <section className="surface card package-result" aria-labelledby="package-files-title">
             <h2 id="package-files-title">Файлы комплекта</h2>
             <ul className="inventory-documents">
@@ -496,26 +520,17 @@ export function PackageCheck({ library, recognition }) {
           </section>
           {checkError && <RequestError message={checkError} retry={() => setAttempt((value) => value + 1)} />}
           {semanticError && <RequestError message={semanticError} />}
-          {documents.length >= 2 && <DeadlineCheck documents={documents}
-            reportVersion={!uploading && !waitingForOCR ? currentReport?.report_version : null} showPage={showPage} />}
           {!visibleReport && !checkError && (
             <p className="muted" role="status">{waitingForOCR ? "Распознаю PDF комплекта…" : "Собираю локальный отчёт…"}</p>
           )}
           {visibleReport && (
-            <PackageReport report={visibleReport} sending={sending} showPage={showPage} />
+            <PackageReport report={visibleReport} sending={sending} />
           )}
-          {preview && (
-            <section className="surface card package-result package-preview" aria-labelledby="package-preview-title">
-              <header className="actions">
-                <h2 id="package-preview-title" ref={previewHeading} tabIndex={-1}>{preview.title} · стр. {preview.page}</h2>
-                <PdfLink href={preview.href} className="text-link">Открыть отдельно</PdfLink>
-                <button type="button" className="button secondary" onClick={() => {
-                  setPreview(null);
-                  previewTrigger.current?.focus();
-                }}>Закрыть просмотр</button>
-              </header>
-              <iframe key={preview.href} title={preview.title + " · стр. " + preview.page} src={preview.href} />
-            </section>
+          {documents.length >= 2 && (
+            <div hidden={!visibleReport}>
+              <DeadlineCheck documents={documents}
+                reportVersion={!uploading && !waitingForOCR ? currentReport?.report_version : null} />
+            </div>
           )}
         </>
       )}

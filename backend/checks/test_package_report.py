@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from backend import deepseek, main
 from backend.checks.package_deadline import PackageCheckRequest
-from backend.checks.package_report import build_package_report
+from backend.checks.package_report import AMENDED_ACT_LABEL, build_package_report
 from backend.checks.package_semantic import add_semantic_stage
 from backend.core.library import Document, LibraryEntry
 from backend.core.ocr import DocumentOcr, Fragment, Page
@@ -141,3 +141,79 @@ class PackageReportAppendixTest(unittest.TestCase):
         self.assertEqual(link.state, "needs_review")
         self.assertEqual([item.page for item in link.evidence], [2, 3])
         self.assertIn("Реквизиты заголовка совпали.", link.reason)
+
+
+class PackageReportAmendmentsTest(unittest.TestCase):
+    issuer = "ПРАВИТЕЛЬСТВО КАЛИНИНГРАДСКОЙ ОБЛАСТИ"
+    revised = [issuer, "ПОСТАНОВЛЕНИЕ", "от 25 ноября 2020 г. № 855"]
+    previous = [issuer, "ПОСТАНОВЛЕНИЕ", "от 20 июля 2021 г. № 432"]
+
+    def report(self, texts):
+        with TemporaryDirectory() as directory:
+            documents = []
+            for name, lines in texts.items():
+                path = Path(directory) / f"{name}.pdf"
+                pdf = f"%PDF-1.4 synthetic {name}".encode()
+                path.write_bytes(pdf)
+                ocr = DocumentOcr(source=path.name, engine="synthetic", sha256=hashlib.sha256(pdf).hexdigest(), pages=[
+                    Page(number=1, fragments=[
+                        Fragment(fragment_id=f"{name}-{index}", line=index, text=text)
+                        for index, text in enumerate(lines, start=1)
+                    ]),
+                ])
+                documents.append(Document(LibraryEntry(id=name, title=name, pdf=path.name), path, ocr))
+            with patch("backend.checks.package_report.pdf_page_count", return_value=1):
+                return build_package_report(documents).links
+
+    def amendment(self, number="№ 855"):
+        return [
+            self.issuer, "ПОСТАНОВЛЕНИЕ", "от 21 октября 2021 г. № 703",
+            f"О внесении изменения в постановление Правительства Калининградской области от 25 ноября 2020 года {number}",
+            "1. Внести в постановление Правительства Калининградской области",
+            f"от 25 ноября 2020 года {number} (с изменением, внесенным постановлением Правительства",
+            "Калининградской области от 20 июля 2021 года № 432) следующее изменение:",
+        ]
+
+    def test_only_direct_target_moves_up_with_both_sources(self):
+        links = self.report({"amending": self.amendment(), "revised": self.revised, "previous": self.previous})
+        direct, previous = links
+        self.assertEqual((direct.label, direct.state), (AMENDED_ACT_LABEL, "matched"))
+        self.assertEqual([item.document_id for item in direct.evidence], ["amending", "revised"])
+        self.assertIn("Внести в постановление", direct.evidence[0].quote)
+        self.assertEqual([item.pdf_url.rsplit("#", 1)[-1] for item in direct.evidence], ["page=1", "page=1"])
+        self.assertIn("№ 432", previous.label)
+        self.assertEqual(previous.state, "matched")
+
+    def test_clear_absent_target_names_the_file_to_add(self):
+        direct, previous = self.report({"amending": self.amendment(), "previous": self.previous})
+        self.assertEqual(direct.state, "mentioned")
+        self.assertEqual(direct.reason, "Добавьте постановление № 855 от 25.11.2020")
+        self.assertEqual([item.document_id for item in direct.evidence], ["amending"])
+        self.assertEqual(previous.state, "matched")
+
+    def test_damaged_number_keeps_a_review_even_when_target_is_present(self):
+        for text in ("855", "Jf2 855", "№ 8S5", "№ 85 5"):
+            with self.subTest(text=text):
+                direct, = [link for link in self.report({"amending": self.amendment(text), "revised": self.revised})
+                           if link.label == AMENDED_ACT_LABEL]
+                self.assertEqual(direct.state, "needs_review")
+                self.assertEqual([item.document_id for item in direct.evidence], ["amending"])
+
+    def test_ambiguous_or_different_issuer_prevents_confirmation(self):
+        for files in (
+            {"first": self.revised, "second": self.revised},
+            {"federal": ["ПРАВИТЕЛЬСТВО РОССИЙСКОЙ ФЕДЕРАЦИИ", *self.revised[1:]]},
+        ):
+            with self.subTest(files=files.keys()):
+                links = self.report({"amending": self.amendment(), **files})
+                self.assertEqual(links[0].state, "needs_review")
+                self.assertFalse(any(link.state == "matched" for link in links))
+
+    def test_background_or_quoted_amendment_stays_below(self):
+        links = self.report({
+            "source": [*self.previous, "В соответствии с постановлением от 25 ноября 2020 года № 855.",
+                       "Привести пример «", "Внести в постановление от 25 ноября 2020 года № 855 изменения.»"],
+            "revised": self.revised,
+        })
+        self.assertTrue(links)
+        self.assertTrue(all(link.label != AMENDED_ACT_LABEL for link in links))

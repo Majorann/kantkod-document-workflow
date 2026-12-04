@@ -24,16 +24,35 @@ from .package_deadline import PREPARATION_CUE, PRIMARY_CUE, DeadlineReading, rea
 DOCUMENT_KIND = KIND + r"|распоряжени\w*|инструкци\w*|регламент\w*|положени\w*|договор\w*|закон\w*"
 ACT_NUMBER_SIGN = r"(?:№|\.?[ \t]*[nmнму][ \t]*2(?!\d)|[nн][qо°]|[mм](?=[ \t]+\d))"
 ACT_NUMBER = rf"{NUMBER}(?:\s*[-–]\s*(?:р[пг]?|фз|па)\b)?"
-PACKAGE_REFERENCE = re.compile(
-    rf"\b(?P<kind>{DOCUMENT_KIND})\b(?:[ \t]+[а-яё]+){{0,8}}?[ \t]+"
+REFERENCE_DETAILS = (
+    rf"(?P<issuer>(?:[ \t]+[а-яё]+){{0,8}}?)[ \t]+"
     rf"(?:от\s+(?P<date_first>{DATE.pattern})\s*(?:г(?:ода|\.)?\s*)?"
     rf"{ACT_NUMBER_SIGN}\s*(?P<number_last>{ACT_NUMBER})"
-    rf"|{ACT_NUMBER_SIGN}\s*(?P<number_first>{ACT_NUMBER})\s+от\s+(?P<date_last>{DATE.pattern}))",
-    re.I,
+    rf"|{ACT_NUMBER_SIGN}\s*(?P<number_first>{ACT_NUMBER})\s+от\s+(?P<date_last>{DATE.pattern}))"
 )
+PACKAGE_REFERENCE = re.compile(rf"\b(?P<kind>{DOCUMENT_KIND})\b{REFERENCE_DETAILS}", re.I)
 KIND_START = re.compile(DOCUMENT_KIND, re.I)
 CONDITION = re.compile(r"\b(?:в\s+течение|не\s+позднее|не\s+более|не\s+менее|в\s+размере|не\s+превышает)\b", re.I)
 VALUE = re.compile(r"(?<!\w)[0-9]+(?:[.,][0-9]+)?(?!\w)")
+
+AMENDED_ACT_LABEL = "Изменяемый акт"
+AMENDABLE_KIND = r"постановлени[ея]|распоряжени[ея]|приказ[а]?|закон[а]?|указ[а]?|решени[ея]"
+ACT_NAMES = {"пост": "постановление", "расп": "распоряжение", "прик": "приказ",
+             "зако": "закон", "указ": "указ", "реше": "решение"}
+CHANGE = r"(?:следующ(?:ее|ие)\s+)?изменени[ейя](?:\s+и\s+дополнени[йя])?"
+AMENDMENT_CUE = re.compile(
+    rf"^\s*(?:\d+(?:\.\d+)*\s*[.)]\s*)?"
+    rf"(?:(?P<title>о\s+внесении\s+{CHANGE})|внести(?:\s+{CHANGE})?)"
+    rf"\s+в\s+(?P<kind>{AMENDABLE_KIND})\b",
+    re.I,
+)
+AMENDMENT_REFERENCE = re.compile(rf"(?P<kind>{AMENDABLE_KIND})\b{REFERENCE_DETAILS}", re.I)
+ACT_HEADING = re.compile(rf"(?P<kind>{AMENDABLE_KIND})\b", re.I)
+ACT_DATE_ONLY = re.compile(rf"(?:{AMENDABLE_KIND})\s+от\s+(?P<date>{DATE.pattern})", re.I)
+ACT_NUMBER_FORM = re.compile(r"[0-9]+(?:[/\-][0-9]+)*(?:-(?:р[пг]?|фз|па))?", re.I)
+PREAMBLE = re.compile(r"^(?:в соответствии|в целях|на основании)\b", re.I)
+ISSUER_NOUN = re.compile(r"\b(правительств|администраци|губернатор|президент)[ояиа]?\b")
+ActKey = tuple[str, date, str]
 
 
 def document_kind(text: str) -> str:
@@ -174,6 +193,123 @@ def reference_key(match) -> tuple[str, date, str] | None:
 
 def normalize_number(number: str) -> str:
     return "".join(number.split()).replace("–", "-").casefold()
+
+
+@dataclass(frozen=True)
+class Amendment:
+    key: ActKey | None
+    issuer: str
+    source: Excerpt
+
+
+@dataclass(frozen=True)
+class ActHeading:
+    file: ReportFile
+    kind: str | None = None
+    act_date: date | None = None
+    key: ActKey | None = None
+    evidence: Excerpt | None = None
+
+
+def amendment_key(match: re.Match | None) -> ActKey | None:
+    if match is None or (key := reference_key(match)) is None or not ACT_NUMBER_FORM.fullmatch(key[2]):
+        return None
+    # A space inside the number can make the existing reference pattern stop at its first digits.
+    if match["number_last"] and re.match(r"\s+[0-9]", match.string[match.end():]):
+        return None
+    return match["kind"].casefold()[:4], key[1], key[2]
+
+
+def issuer_text(text: str) -> str:
+    return ISSUER_NOUN.sub(r"\1", normalize_title(text))
+
+
+def read_act_heading(file: ReportFile) -> ActHeading:
+    if not file.opening:
+        return ActHeading(file)
+    page = next(page for page in file.document.ocr.pages if page.number == 1)
+    fragments = [line for line in page.fragments[:10] if line.text.strip()]
+    for index, line in enumerate(fragments[:6]):
+        if not (heading := ACT_HEADING.match(line.text.strip())):
+            continue
+        nearby = fragments[index:index + 3]
+        text = " ".join(part.text for part in nearby)
+        start = len(text) - len(text.lstrip())
+        match = AMENDMENT_REFERENCE.match(text, start)
+        if match and match["issuer"].strip().casefold().startswith(("о ", "об ", "в ")):
+            match = None
+        if (key := amendment_key(match)) is not None:
+            cite = make_excerpt(file.document, 1, [*fragments[:index], *fragments_through(nearby, match.end())])
+            return ActHeading(file, key[0], key[1], key, cite)
+        partial = ACT_DATE_ONLY.match(text, start)
+        return ActHeading(file, heading["kind"].casefold()[:4], document_date(partial["date"]) if partial else None)
+    return ActHeading(file)
+
+
+def read_amendments(file: ReportFile, replaced_mentions: set[tuple[str, str, str]]) -> list[Amendment]:
+    titles, clauses = [], []
+    document = file.document
+    for page in document.ocr.pages:
+        in_preamble = False
+        quotes = 0
+        for index, fragment in enumerate(page.fragments):
+            in_preamble |= bool(PREAMBLE.match(fragment.text.lstrip()))
+            nearby = page.fragments[index:index + 5]
+            text = " ".join(part.text for part in nearby)
+            cue = AMENDMENT_CUE.match(text) if quotes == 0 else None
+            quotes = max(0, quotes + fragment.text.count("«") - fragment.text.count("»"))
+            if not cue or (cue["title"] and (page.number != 1 or index >= 10 or in_preamble)):
+                continue
+
+            start = cue.start("kind")
+            match = AMENDMENT_REFERENCE.match(text, start)
+            evidence = fragments_through(nearby, match.end()) if match else nearby[:3]
+            source = make_excerpt(document, page.number, evidence)
+            amendment = Amendment(amendment_key(match), issuer_text(match["issuer"]) if match else "", source)
+            (titles if cue["title"] else clauses).append(amendment)
+            if mention := PACKAGE_REFERENCE.match(text, start):
+                first = fragments_through(nearby, start)[-1]
+                replaced_mentions.add((document.entry.id, first.fragment_id, mention[0]))
+
+    # The operative clause takes precedence over a repeated reference in the title.
+    unique = {}
+    for amendment in clauses or titles:
+        unique.setdefault(amendment.key or (amendment.source.page, amendment.source.quote), amendment)
+    return list(unique.values())
+
+
+def amendment_link(amendment: Amendment, headings: list[ActHeading], *, complete: bool) -> ReportLink:
+    source = amendment.source
+
+    def review(reason: str) -> ReportLink:
+        return ReportLink(label=AMENDED_ACT_LABEL, state="needs_review", reason=reason, evidence=[source])
+
+    if amendment.key is None:
+        return review("В распознанном тексте не удалось однозначно прочитать реквизиты изменяемого акта.")
+    if not complete:
+        return review("OCR комплекта неполный. Наличие изменяемого акта требует сверки.")
+
+    kind, act_date, number = amendment.key
+    citation = f"{ACT_NAMES[kind]} № {number} от {act_date:%d.%m.%Y}"
+    # A PDF with no readable cover can still be the referenced act. Only rule it out on known differences.
+    candidates = [heading for heading in headings if (
+        heading.file.coverage.document_id != source.document_id
+        and heading.kind in (None, kind) and heading.act_date in (None, act_date)
+        and heading.key in (None, amendment.key)
+    )]
+    if len(candidates) > 1:
+        return review("По доступным реквизитам в пачке несколько возможных PDF.")
+    if candidates:
+        target = candidates[0]
+        if target.evidence is None:
+            return review("Реквизиты возможного целевого PDF требуют сверки по оригиналу.")
+        if amendment.issuer and f" {amendment.issuer} " not in f" {issuer_text(target.evidence.quote)} ":
+            return review("По заголовку PDF не удалось подтвердить, какой орган издал акт.")
+        return ReportLink(
+            label=AMENDED_ACT_LABEL, state="matched", reason=f"Найден изменяемый акт · {citation}",
+            evidence=[source, target.evidence],
+        )
+    return ReportLink(label=AMENDED_ACT_LABEL, state="mentioned", reason=f"Добавьте {citation}", evidence=[source])
 
 
 def resolve_mentions(files: list[ReportFile]) -> tuple[list[ReportLink], list[ReportFinding], set[frozenset[str]]]:
@@ -510,10 +646,25 @@ def build_package_report(documents: list[Document]) -> PackageReport:
     deadline_links, deadline_findings, comparisons = deadline_results(usable, pairs)
     similar_links = comparable_passages(usable)
     findings.extend(deadline_findings)
-    model_links = sorted(links + deadline_links + similar_links, key=lambda link: not link.appendix_candidate)
+    local_links = links + deadline_links + similar_links
+    model_links = sorted(local_links, key=lambda link: not link.appendix_candidate)
+    headings = [read_act_heading(file) for file in files]
+    complete = all(file.coverage.state == "checked" for file in files)
+    replaced_mentions = set()
+    amended_acts = [
+        amendment_link(amendment, headings, complete=complete)
+        for file in usable for amendment in read_amendments(file, replaced_mentions)
+    ]
+    # Keep the original links for the comparison and model stages. Move only the direct citation in the report.
+    report_links = amended_acts.copy()
+    for link in local_links:
+        if link.evidence and (source := link.evidence[0]).source_ids:
+            if (source.document_id, source.source_ids[0], link.label) in replaced_mentions:
+                continue
+        report_links.append(link)
     return PackageReport(
         report_version=version, documents=[file.coverage for file in files],
-        links=links + deadline_links + similar_links, findings=findings, deadline_comparisons=comparisons,
+        links=report_links, findings=findings, deadline_comparisons=comparisons,
         review_pairs=review_options(model_links, version),
-        auto_excerpt_pool=automatic_excerpts(usable, links + deadline_links + similar_links, version),
+        auto_excerpt_pool=automatic_excerpts(usable, local_links, version),
     )

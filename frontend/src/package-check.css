@@ -71,15 +71,6 @@
 
 .package-relationship-content { display: grid; gap: var(--space-3); margin-block-start: var(--space-2); }
 
-.package-preview iframe {
-  display: block;
-  inline-size: 100%;
-  block-size: clamp(20rem, 70dvh, 60rem);
-  border: 1px solid var(--line);
-  border-radius: var(--control-radius);
-  background: var(--pdf-background);
-}
-
 @media (max-width: 40rem) {
   .package-check select { font-size: 1rem; }
   .package-check .inventory-documents li { padding-inline: 0; }
