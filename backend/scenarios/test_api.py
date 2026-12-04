@@ -237,6 +237,16 @@ class ScenarioApiTest(unittest.TestCase):
             self.assertEqual(valid["findings"][0]["detail"], "15 дней")
             self.assertEqual(valid["findings"][0]["source_ids"], [source["id"]])
 
+            self.pdf("manifest-approved", [["Ответ направляется в течение 120 дней."]])
+            self.entries[-1]["approved_fragment_ids"] = ["manifest-approved-1-1"]
+            self.manifest.write_text(json.dumps(self.entries, ensure_ascii=False), encoding="utf-8")
+            both = {"document_ids": [first["id"], "manifest-approved"], "query": args["query"]}
+            local_both = self.result(**both)
+            self.assertIn("manifest-approved", {item["document_id"] for item in local_both["sources"]})
+            self.result(**both, permissions=approved)
+            payload = transport.call_args.args[0]
+            self.assertEqual([fragment["fragment_id"] for fragment in payload["fragments"]], [source["id"]])
+
     def test_office_summary_formulas_and_mixed_custom_persistence(self):
         xlsx = self.upload("Реестр.xlsx", workbook())
         docx = self.upload("Регламент.docx", word("Подготовить ответ в течение 10 дней."))

@@ -61,6 +61,9 @@
 .scenario-source strong { display: block; font-size: .9rem; }
 .scenario-source small { color: var(--dialog-muted); display: block; font-size: .73rem; }
 .scenario-source blockquote { margin: .28rem 0 0; color: #314344; font-size: .83rem; line-height: 1.42; white-space: pre-wrap; max-height: 8rem; overflow: auto; }
+.scenario-source-actions { display: grid; justify-items: start; gap: .3rem; }
+.scenario-ai-label { color: var(--dialog-accent); font-weight: 650; }
+button.scenario-source-model { padding: .18rem 0; border: 0; background: transparent; color: var(--dialog-accent); font-size: .73rem; cursor: pointer; text-align: left; }
 .scenario-source-open { display: inline-flex; align-items: center; justify-self: start; gap: .3rem; border: 1px solid #b7ccc6; padding: .3rem .6rem; border-radius: .35rem; text-decoration: none; color: var(--dialog-accent); font-size: .77rem; font-weight: 700; }
 .scenario-source-open:hover { background: #edf5f2; }
 .scenario-source-open svg { width: .9rem; height: .9rem; }
@@ -121,7 +124,7 @@ button.scenario-upload-option { background: #e8f3ee; color: var(--dialog-accent)
   .scenario-nav { flex-wrap: wrap; gap: .08rem .8rem; padding-top: .45rem; }
   .scenario-nav nav a { font-size: .75rem; }
   .scenario-source { grid-template-columns: 2rem minmax(0, 1fr); }
-  .scenario-source-open { grid-column: 2; }
+  .scenario-source-actions { grid-column: 2; }
   .scenario-file-icon { width: 2rem; height: 2.1rem; }
   .scenario-assistant { gap: .5rem; }
 }

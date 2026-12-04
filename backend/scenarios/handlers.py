@@ -161,7 +161,7 @@ def approved_passages(context, texts, passages):
         source.id: source for source in passages
         if 0 < len(source.quote) <= 1200
         and selected[source.document_id].unchanged()
-        and (source.id in explicit or (
+        and (source.id in explicit if explicit else (
             source.origin == "ocr" and source.location.kind == "pdf" and selected[source.document_id].pdf
             and source.location.fragment_ids
             and set(source.location.fragment_ids) <= selected[source.document_id].pdf.entry.approved_fragment_ids

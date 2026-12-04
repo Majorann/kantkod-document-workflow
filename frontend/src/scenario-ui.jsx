@@ -78,7 +78,7 @@ function locationLabel(source) {
   return `DOCX · раздел ${location.section}, блок ${location.block_path.join(".")}`;
 }
 
-function SourceCard({ source }) {
+function SourceCard({ source, onSendToModel }) {
   const page = source.location.kind === "pdf" ? source.location.page : null;
   return (
     <article className="scenario-source">
@@ -88,9 +88,17 @@ function SourceCard({ source }) {
         <small>{locationLabel(source)}</small>
         <blockquote>{source.quote}</blockquote>
       </div>
-      <a href={source.original_url} target="_blank" rel="noreferrer" className="scenario-source-open">
-        {page ? `Открыть стр. ${page}` : "Открыть файл"} <ScenarioIcon name="external" />
-      </a>
+      <div className="scenario-source-actions">
+        <a href={source.original_url} target="_blank" rel="noreferrer" className="scenario-source-open">
+          {page ? `Открыть стр. ${page}` : "Открыть файл"} <ScenarioIcon name="external" />
+        </a>
+        {onSendToModel && source.quote.length <= 1200 && (
+          <button type="button" className="scenario-source-model" onClick={() => onSendToModel(source.id)}
+            title="Передать DeepSeek эту выдержку и текущий запрос">
+            Отправить выдержку в DeepSeek
+          </button>
+        )}
+      </div>
     </article>
   );
 }
@@ -105,12 +113,13 @@ const phases = {
   blocks: "Проверяю блоки", cross_check: "Сверяю между блоками", done: "Готово",
 };
 
-export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAttach }) {
+export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAttach, onSendToModel }) {
   const [copyState, setCopyState] = useState("");
   const run = turn.run;
   const result = run?.result;
   const pending = !turn.error && (!run || !finalStates.has(run.state));
   const sources = result?.sources ?? [];
+  const sendToModel = !pending && !busy ? onSendToModel : null;
   const findings = result?.findings ?? [];
   const stats = Object.entries(statusLabels).map(([key, label]) => ({
     key, label, count: findings.filter((item) => item.status === key).length,
@@ -144,6 +153,9 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
           {run?.state === "failed" && <p role="status">Запуск прерван.</p>}
           {result && (
             <>
+              {result.ai.some(({ state }) => state === "completed" || state === "partial") && (
+                <small className="scenario-ai-label">С участием DeepSeek</small>
+              )}
               {result.operations.map((operation) => <p key={operation.operation}>{operation.summary}</p>)}
               {!result.operations.length && <p>{result.summary}</p>}
               {primaryFindings.map((item, index) => <p className="scenario-answer-line" key={index}>{item.detail || item.title}</p>)}
@@ -162,11 +174,11 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
               )}
               {sources.length > 0 && (
                 <section aria-label="Источники" className="scenario-sources">
-                  <SourceCard source={sources[0]} />
+                  <SourceCard source={sources[0]} onSendToModel={sendToModel} />
                   {sources.length > 1 && <details className="scenario-details">
                     <summary>Другие источники · {sources.length - 1}</summary>
                     <div className="scenario-more-sources">
-                      {sources.slice(1).map((source) => <SourceCard key={source.id} source={source} />)}
+                      {sources.slice(1).map((source) => <SourceCard key={source.id} source={source} onSendToModel={sendToModel} />)}
                     </div>
                   </details>}
                 </section>

@@ -323,7 +323,11 @@ export function ScenarioWorkspace({ active, library }) {
         scenario_id: settings.scenario, query: settings.question, document_ids: ids,
         mention_ids: settings.mentionIds,
         versions: Object.fromEntries(scoped.filter((doc) => doc.version).map((doc) => [doc.id, doc.version])),
-        permissions: { allow_model: !!fullText, full_text: fullText },
+        permissions: {
+          allow_model: !!(fullText || settings.excerptId),
+          full_text: fullText,
+          excerpt_ids: settings.excerptId ? [settings.excerptId] : [],
+        },
       });
       updateTurn(id, { run });
     } catch (error) {
@@ -366,6 +370,12 @@ export function ScenarioWorkspace({ active, library }) {
           {turns.map((turn) => (
             <div key={turn.id} ref={turn.id === turnId ? latest : null} className="scenario-turn-anchor">
               <ScenarioReply turn={turn} busy={busy || adding} onCancel={cancel}
+                onSendToModel={catalog.data?.wizard === "available" && ["search", "summary"].includes(turn.scenario)
+                  ? (excerptId) => {
+                    restore(turn, turn.scenario);
+                    launch({ ...turn, consent: null, excerptId });
+                  }
+                  : undefined}
                 onFollowUp={() => restore(turn, "search")}
                 onRerun={() => {
                   restore(turn, turn.scenario);
