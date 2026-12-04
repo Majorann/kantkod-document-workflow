@@ -10,6 +10,7 @@ const paths = {
   spellcheck: "m2 17 5-11 5 11m-8-4h6m4 3 2 2 5-6",
   scan: "M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6zM9 12l2 2 4-4",
   settings: "M5 6h14M5 12h14M5 18h14M9 4v4m6 2v4m-5 2v4",
+  wand: "m4 20 12-12 3 3L7 23zM7 6v4M5 8h4m10-6v4m-2-2h4M20 15v4m-2-2h4",
   plus: "M12 5v14M5 12h14",
   at: "M16 7v7a2 2 0 0 0 4 0v-2a8 8 0 1 0-5 7m1-8a4 4 0 1 0-1 3",
   send: "M12 19V5m-6 6 6-6 6 6",
@@ -30,41 +31,12 @@ export function ScenarioIcon({ name }) {
   );
 }
 
-export function ScenarioRail({ catalog, custom, selected, onSelect }) {
-  const builtins = catalog.data?.builtins ?? [];
-  const operations = new Map((catalog.data?.operations ?? []).map((operation) => [operation.id, operation]));
-  const choices = [
-    ...builtins.map(({ id, draft, unavailable_reasons }) => ({ id, ...draft, reason: unavailable_reasons[0] })),
-    ...(custom.data ?? []).map((draft) => ({
-      ...draft, reason: draft.operations.every(({ id }) => !operations.get(id)?.available)
-        ? "Операции сценария недоступны." : "",
-    })),
-  ];
-  return (
-    <aside className="scenario-rail" aria-labelledby="scenario-rail-label">
-      <h2 id="scenario-rail-label">Сценарии</h2>
-      {catalog.error ? (
-        <p role="status">{catalog.error} <button type="button" onClick={catalog.retry}>Повторить</button></p>
-      ) : (
-        <div className="scenario-choices">
-          {choices.map(({ id, title, description, icon, reason }) => (
-            <button type="button" key={id} disabled={!!reason} title={reason || undefined}
-              aria-pressed={selected === id} className="scenario-choice" onClick={() => onSelect(id)}>
-              <span className="scenario-choice-icon"><ScenarioIcon name={icon} /></span>
-              <span><strong>{title}</strong><small>{reason || description}</small></span>
-            </button>
-          ))}
-        </div>
-      )}
-    </aside>
-  );
-}
-
 function locationLabel(source) {
   const location = source.location;
   if (location.kind === "pdf") return `PDF · стр. ${location.page}`;
   if (location.kind === "xlsx") return `XLSX · ${location.sheet}!${location.cell}`;
-  return `DOCX · раздел ${location.section}, блок ${location.block_path.join(".")}`;
+  const element = { paragraph: "абзац", heading: "заголовок", table_cell: "ячейка таблицы" }[location.element];
+  return `DOCX · раздел ${location.section}, ${element} ${location.block_path.join(".")}`;
 }
 
 function SourceCard({ source, onSendToModel }) {
@@ -116,6 +88,15 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
   const result = run?.result;
   const pending = !turn.error && (!run || !finalStates.has(run.state));
   const sources = result?.sources ?? [];
+  const sourceById = new Map(sources.map((source) => [source.id, source]));
+  const webSources = result?.web_sources ?? [];
+  const hasConsultation = result?.operations.some(({ operation }) => operation === "consultation");
+  const inlineSources = (item) => ["search", "summary", "full_ai"].includes(item.operation) && item.source_ids.map((id) => {
+    const source = sourceById.get(id);
+    return source && <React.Fragment key={id}>{" "}
+      <a href={source.original_url} target="_blank" rel="noreferrer">{source.title} · {locationLabel(source)}</a>
+    </React.Fragment>;
+  });
   const sendToModel = !pending && !busy ? onSendToModel : null;
   const findings = result?.findings ?? [];
   const aiSummary = findings.find((item) => item.code === "ai_summary");
@@ -171,15 +152,20 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
               {result.ai.some(({ state }) => state === "completed" || state === "partial") && (
                 <small className="scenario-ai-label">С участием DeepSeek</small>
               )}
-              {result.operations.map((operation) => <p key={operation.operation}>{operation.summary}</p>)}
+              {hasConsultation && <div className="scenario-consultation-answer">
+                <ReactMarkdown skipHtml components={{
+                  a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>,
+                }}>{result.markdown}</ReactMarkdown>
+              </div>}
+              {!hasConsultation && result.operations.map((operation) => <p key={operation.operation}>{operation.summary}</p>)}
               {!result.operations.length && <p>{result.summary}</p>}
-              {primaryFindings.map((item, index) => (
+              {!hasConsultation && primaryFindings.map((item, index) => (
                 <p className="scenario-answer-line" key={index}>
                   {item.topic && topics[item.topic] && <strong>{topics[item.topic]} · </strong>}
-                  {item.detail || item.title}
+                  {item.detail || item.title}{inlineSources(item)}
                 </p>
               ))}
-               {aiTable && <div className="scenario-task-table">
+               {!hasConsultation && aiTable && <div className="scenario-task-table">
                  <ReactMarkdown remarkPlugins={tablePlugins} skipHtml>{aiTable.detail}</ReactMarkdown>
                </div>}
               {summaryExcerpts.length > 0 && (
@@ -194,7 +180,7 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
                   </button>
                 </details>
               )}
-              {details.length > 0 && (
+              {!hasConsultation && details.length > 0 && (
                 <details className="scenario-details">
                   <summary>Замечания и результаты · {details.length}</summary>
                   <div className="scenario-result-counts">
@@ -205,6 +191,7 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
                       <li key={index}>
                         {item.operation === "package" && <small>{findingLabels[item.code] ?? statusLabels[item.status]} · </small>}
                         <strong>{item.title}</strong>{item.detail && item.detail !== item.title && <p>{item.detail}</p>}
+                        {inlineSources(item)}
                       </li>
                     ))}
                   </ul>
@@ -220,6 +207,14 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
                     </div>
                   </details>}
                 </section>
+              )}
+              {webSources.length > 0 && (
+                <details className="scenario-details">
+                  <summary>Интернет-источники · {webSources.length}</summary>
+                  <ul>{webSources.map((source) => (
+                    <li key={source.id}><a href={source.url} target="_blank" rel="noreferrer">{source.title}</a></li>
+                  ))}</ul>
+                </details>
               )}
               {missing.length > 0 && (
                 <div className="scenario-reply-actions">

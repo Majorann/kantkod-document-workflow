@@ -44,7 +44,8 @@ def location(source: Source):
         return f"стр. {loc.page}"
     if loc.kind == "docx":
         path = ".".join(str(part) for part in loc.block_path)
-        return f"раздел {loc.section}, блок {path}"
+        element = {"paragraph": "абзац", "heading": "заголовок", "table_cell": "ячейка таблицы"}[loc.element]
+        return f"раздел {loc.section}, {element} {path}"
     return f"{loc.sheet}!{loc.cell}"
 
 
@@ -56,6 +57,46 @@ def source_lines(sources: list[Source], labels=None) -> list[str]:
         # Document text never becomes a link target. URLs are generated on the server.
         lines.append(f"{index}. [{label}]({source.original_url}) — {safe(source.quote)}")
     return lines
+
+
+def markdown_link(label: str, url: str) -> str:
+    return f"[{safe(label)}](<{url}>)"
+
+
+def file_link(source: Source) -> str:
+    return markdown_link(f"{source.title} · {location(source)}", source.original_url)
+
+
+WEB_NOTES = {
+    "off": "Интернет-поиск выключен.",
+    "not_used": "Интернет-поиск не использован.",
+    "unavailable": "Интернет-поиск недоступен. Веб-источники не проверены.",
+    "no_sources": "Веб-инструмент сработал, но не вернул пригодных ссылок для ответа.",
+}
+
+
+def consultation_markdown(result: Result, consultation_rows) -> str:
+    operation = next(item for item in result.operations if item.operation == "consultation")
+    sources = {source.id: source for source in result.sources}
+    lines = []
+    if result.document_ids:
+        lines.extend(["### По файлам", safe(operation.summary)])
+        for item in consultation_rows:
+            references = [sources[key] for key in item.source_ids if key in sources]
+            if item.detail:
+                links = " ".join(file_link(source) for source in references)
+                lines.append(f"- {safe(item.detail)} {links}".rstrip())
+            else:
+                lines.extend(f"- {safe(source.quote)} {file_link(source)}" for source in references[:5])
+        lines.extend(safe(issue.message) for issue in (*result.limitations, *result.errors)
+                     if issue.operation == "consultation")
+    if result.web_status == "cited":
+        lines.extend(["### По интернет-источникам", result.markdown])
+    else:
+        if not result.document_ids and result.web_status in ("off", "not_used"):
+            lines.append(safe(operation.summary))
+        lines.append(WEB_NOTES[result.web_status])
+    return "\n\n".join(lines)
 
 
 def markdown(result: Result) -> str:
@@ -70,17 +111,26 @@ def markdown(result: Result) -> str:
         lines.extend(safe(issue.message) for issue in (*result.limitations, *result.errors))
         return "\n".join(lines)
 
+    consultation = any(item.operation == "consultation" for item in result.operations)
+    consultation_text = ""
+    if consultation:
+        consultation_text = consultation_markdown(
+            result, [item for item in result.findings if item.operation == "consultation"],
+        )
+        if len(result.operations) == 1:
+            return consultation_text
+    findings = [item for item in result.findings if item.operation != "consultation"]
     lines = ["## Итог", safe(result.summary)]
-    lines.extend(f"- {safe(item.summary)}" for item in result.operations)
+    lines.extend(f"- {safe(item.summary)}" for item in result.operations if item.operation != "consultation")
     tasks = [action.label for action in result.actions if isinstance(action, AttachMissing)]
-    tasks.extend(item.detail or item.title for item in result.findings if item.status == "needs_review")
+    tasks.extend(item.detail or item.title for item in findings if item.status == "needs_review")
     if tasks:
         lines.extend(["", "## Что необходимо сделать", *(f"- [ ] {safe(task)}" for task in dict.fromkeys(tasks))])
     source_map = {source.id: source for source in result.sources}
     numbers = {source.id: index for index, source in enumerate(result.sources, 1)}
-    for item in result.findings:
+    for item in findings:
         if item.code == "ai_summary":
-            refs = " ".join(f"[{numbers[key]}]" for key in item.source_ids if key in source_map)
+            refs = " ".join(file_link(source_map[key]) for key in item.source_ids if key in source_map)
             lines.extend(["", "## Смысловая сводка DeepSeek", safe(item.detail) + (f" {refs}" if refs else "")])
         elif item.code == "ai_task_table":
             lines.extend(["", "## Таблица поручений DeepSeek", "", item.detail])
@@ -90,14 +140,17 @@ def markdown(result: Result) -> str:
         ("Непроверенные области и ограничения", {"not_checked", "unavailable"}),
     ]
     for title, statuses in groups:
-        rows = [item for item in result.findings if item.status in statuses and item.code not in ("ai_summary", "ai_task_table")]
+        rows = [item for item in findings if item.status in statuses and item.code not in ("ai_summary", "ai_task_table")]
         show_coverage = "unavailable" in statuses
         if not rows and not (show_coverage and (result.limitations or result.errors or result.coverage)):
             continue
         lines += ["", f"## {title}"]
         for item in rows:
             topic = TOPICS.get(item.topic) or CATEGORIES.get(item.category)
-            refs = " ".join(f"[{numbers[key]}]" for key in item.source_ids if key in source_map)
+            refs = " ".join(
+                file_link(source_map[key]) if item.operation in ("search", "summary", "full_ai") else f"[{numbers[key]}]"
+                for key in item.source_ids if key in source_map
+            )
             label = f"{topic}. {item.title}" if topic else item.title
             lines.append(f"- **{STATUS_BY_CODE.get(item.code, STATUS[item.status])}** · {safe(label)}"
                          + (f" — {safe(item.detail)}" if item.detail and item.detail != label else "")
@@ -133,4 +186,5 @@ def markdown(result: Result) -> str:
     if source_map:
         lines.extend(["", "## Источники"])
         lines.extend(source_lines(result.sources))
-    return "\n\n".join(lines[:2]) + ("\n" + "\n".join(lines[2:]) if len(lines) > 2 else "")
+    text = "\n\n".join(lines[:2]) + ("\n" + "\n".join(lines[2:]) if len(lines) > 2 else "")
+    return f"{consultation_text}\n\n{text}" if consultation_text else text

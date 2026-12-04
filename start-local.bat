@@ -213,8 +213,8 @@ public static class KantkodServerJob
     }
 
     Write-Host "API: $apiAddress/docs"
-    Write-Host "КАНТКОД: $webAddress/"
-    Write-Host 'Прикрепите документы и выберите сценарий. Для PDF запустится локальное распознавание.'
+    Write-Host "Докозавр: $webAddress/"
+    Write-Host 'Введите $ для выбора сценария или @ для упоминания прикреплённого документа.'
     Write-Host "Библиотека для проверки: $env:KANTKOD_LIBRARY"
     Write-Host 'Для остановки закройте окно запуска или нажмите Ctrl+C. Если CMD запросит подтверждение, введите Y.'
     Set-Location -LiteralPath $frontend

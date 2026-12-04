@@ -8,7 +8,7 @@ import "./style.css";
 function App() {
   const library = useResource(libraryUrl);
   const recognition = useRecognition(library.retry);
-  return <ScenarioWorkspace active library={library} recognition={recognition} />;
+  return <ScenarioWorkspace library={library} recognition={recognition} />;
 }
 
 createRoot(document.getElementById("root")).render(<App />);

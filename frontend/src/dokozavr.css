@@ -1,0 +1,67 @@
+#composer { position: relative; }
+.composer-picker {
+  position: absolute;
+  z-index: 4;
+  right: 0;
+  left: 0;
+  bottom: calc(100% + 8px);
+  max-height: min(45vh, 310px);
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid #676273;
+  border-radius: 17px;
+  background: #272530;
+  color: #f3efff;
+  box-shadow: 0 12px 30px #12111799;
+}
+.composer-picker strong, .composer-picker p { display: block; margin: 4px 8px 8px; }
+#composer .composer-picker button, .composer-picker input, .composer-picker select {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+}
+#composer .composer-picker button { display: block; height: auto; min-height: 34px; }
+.composer-picker input, .composer-picker select {
+  border-color: #676273;
+  background: #272530;
+}
+.composer-picker button:is(:hover, :focus-visible) { background: #423c51; }
+.composer-picker label { display: block; margin: 6px 8px; }
+.dokozavr-sources { margin-top: 12px; }
+.dokozavr-sources ul { padding-inline-start: 1.25em; }
+.dokozavr-sources li { margin-block: 7px; }
+.dokozavr-sources a { color: #d5c0ff; }
+.dokozavr-sources blockquote { margin: 3px 0 7px; border-left: 1px solid #8a809c; padding-left: 8px; }
+.dokozavr-sources button { border: 1px solid #676273; background: transparent; border-radius: 8px; }
+.dokozavr-markdown { white-space: normal; }
+.dokozavr-markdown > :first-child { margin-top: 0; }
+.dokozavr-markdown > :last-child { margin-bottom: 0; }
+.dokozavr-markdown h2 { font-size: 1.15em; margin: 0.9em 0 0.35em; }
+.dokozavr-markdown strong { display: inline; font-size: inherit; margin: 0; color: inherit; }
+.dokozavr-markdown pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dokozavr-markdown table { display: block; overflow: auto; border-collapse: collapse; }
+.dokozavr-markdown :is(th, td) { border: 1px solid #676273; padding: 4px 8px; }
+#transfer-consent {
+  width: min(590px, calc(100vw - 32px));
+  max-height: 85dvh;
+  padding: 20px;
+  border: 1px solid #676273;
+  border-radius: 18px;
+  background: #272530;
+  color: #f3efff;
+}
+#transfer-consent::backdrop { background: #15141cbb; }
+#transfer-consent h2 { margin: 0 0 12px; font-size: 1.2rem; }
+#transfer-consent pre {
+  overflow: auto;
+  max-height: 45dvh;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+#transfer-consent form { display: flex; justify-content: flex-end; gap: 8px; }

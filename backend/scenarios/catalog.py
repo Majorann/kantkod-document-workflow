@@ -21,6 +21,7 @@ TOPICS = {
     "deadlines": "Сроки", "responsible": "Ответственные", "decisions": "Решения",
 }
 SPECS = {
+    "consultation": ("Консультация", "Ответ по документам или публичным интернет-источникам.", "search", "blue"),
     "search": ("Найти ответ с источниками", "Поиск по тексту прикреплённых документов.", "search", "blue"),
     "summary": ("Краткая сводка", "Извлечение положений, сроков, обязательств и решений.", "summary", "teal"),
     "package": ("Проверка комплекта", "Связи, реквизиты, приложения и расхождения сроков.", "package", "green"),
@@ -32,7 +33,7 @@ SPECS = {
 BUILTINS = {
     key: ScenarioDraft(
         title=title, description=description, operations=[Operation(id=key)],
-        formats=FORMATS if key in ("search", "summary") else ["pdf"], icon=icon, color=color,
+        formats=FORMATS if key in ("search", "summary", "consultation") else ["pdf"], icon=icon, color=color,
     )
     for key, (title, description, icon, color) in SPECS.items()
 }
@@ -42,13 +43,15 @@ def operation_catalog() -> dict[str, OperationInfo]:
     rows = {}
     for key, draft in BUILTINS.items():
         full = key == "full_ai"
-        optional = key in ("search", "summary")
+        optional = key in ("search", "summary", "consultation")
         available = not full or deepseek.live_available()
         rows[key] = OperationInfo(
-            id=key, title=draft.title, formats=draft.formats, min_documents=3 if key == "change_impact" else 1,
+            id=key, title=draft.title, formats=draft.formats,
+            min_documents=3 if key == "change_impact" else 0 if key == "consultation" else 1,
             max_documents=3 if key == "change_impact" else 1 if full else MAX_DOCUMENTS,
             ai="required" if full else "optional" if optional else "none",
             permissions=(["allow_model", "version_specific_full_text"] if full else
+                         ["allow_model", "approved_excerpts", "allow_web"] if key == "consultation" else
                          ["allow_model", "approved_excerpts"] if optional else []),
             available=available, unavailable_reason=None if available else MODEL_REASON,
         )

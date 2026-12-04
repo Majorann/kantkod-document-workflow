@@ -14,6 +14,10 @@ SCENARIOS = TypeAdapter(list[SavedScenario])
 MAX_SAVED = 250
 
 
+class ScenarioNameConflict(Exception):
+    pass
+
+
 def path():
     return library_path().parent / "scenarios.json"
 
@@ -34,12 +38,14 @@ def persist(items):
     write_atomic(path(), json.dumps([item.model_dump(mode="json") for item in items], ensure_ascii=False, indent=2))
 
 
-def save(draft: ScenarioDraft, scenario_id: str | None = None) -> SavedScenario:
+def save(draft: ScenarioDraft, scenario_id: str | None = None, *, unique_title: bool = False) -> SavedScenario:
     with LOCK:
         items = list_saved()
         current = next((item for item in items if item.id == scenario_id), None)
         if scenario_id is not None and current is None:
             raise KeyError(scenario_id)
+        if unique_title and any(item.title.casefold() == draft.title.casefold() for item in items):
+            raise ScenarioNameConflict()
         if current is None and len(items) >= MAX_SAVED:
             raise OverflowError()
         now = datetime.now(timezone.utc)

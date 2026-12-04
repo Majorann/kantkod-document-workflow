@@ -12,7 +12,7 @@ class StrictModel(BaseModel):
 DocumentId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]+$", max_length=128)]
 Version = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 Format = Literal["pdf", "docx", "xlsx"]
-OperationId = Literal["search", "summary", "package", "change_impact", "spelling", "full_ai"]
+OperationId = Literal["search", "summary", "package", "change_impact", "spelling", "full_ai", "consultation"]
 Color = Literal["blue", "teal", "green", "amber", "violet", "slate"]
 Icon = Literal["search", "summary", "package", "spellcheck", "scan", "settings", "wand"]
 FullCategory = Literal[
@@ -50,9 +50,9 @@ class ScenarioDraft(StrictModel):
         ids = [operation.id for operation in self.operations]
         if len(set(ids)) != len(ids) or len(set(self.formats)) != len(self.formats):
             raise ValueError("Операции и форматы должны быть уникальными.")
-        broad = any(key in ("search", "summary") for key in ids)
+        broad = any(key in ("search", "summary", "consultation") for key in ids)
         if (not broad and set(self.formats) != {"pdf"}) or ("pdf" not in self.formats and
-                any(key not in ("search", "summary") for key in ids)):
+                any(key not in ("search", "summary", "consultation") for key in ids)):
             raise ValueError("Каждая операция и каждый формат должны применяться хотя бы к части комплекта.")
         return self
 
@@ -70,6 +70,24 @@ class SavedScenario(CustomScenarioDraft):
     id: str
     created_at: datetime
     updated_at: datetime
+
+
+class ScenarioTransfer(StrictModel):
+    version: Literal[1]
+    type: Literal["custom"]
+    scenario: ScenarioDraft
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def integer_version(cls, value):
+        if type(value) is not int:
+            raise ValueError("Версия должна быть целым числом.")
+        return value
+
+
+class ScenarioImportPreview(BaseModel):
+    transfer: ScenarioTransfer
+    name_conflict: bool
 
 
 class OperationInfo(BaseModel):
@@ -122,6 +140,7 @@ class FullConsent(StrictModel):
 
 class Permissions(StrictModel):
     allow_model: StrictBool = False
+    allow_web: StrictBool = False
     full_text: FullConsent | None = None
     excerpt_ids: list[Version] = Field(default_factory=list, max_length=8)
 
@@ -140,6 +159,7 @@ class RunRequest(StrictModel):
     mention_ids: list[DocumentId] = Field(default_factory=list, max_length=20)
     versions: dict[DocumentId, Version] = Field(default_factory=dict, max_length=20)
     query: str = Field(default="", max_length=4000)
+    public_query: str = Field(default="", max_length=1000)
     scenario_id: DocumentId | None = None
     parameters: list[Operation] = Field(default_factory=list, max_length=5)
     permissions: Permissions = Field(default_factory=Permissions)
@@ -166,6 +186,7 @@ class ExecutionContext:
     scenario: ScenarioDraft
     operations: tuple[Operation, ...]
     permissions: Permissions
+    public_query: str = ""
 
 
 class PdfLocation(BaseModel):
@@ -214,6 +235,15 @@ class Source(BaseModel):
     origin: Literal["native_text", "ocr", "structured"]
     pdf_url: str | None = None
     cell_value: CellValue | None = None
+
+
+WebStatus = Literal["off", "not_used", "unavailable", "no_sources", "cited"]
+
+
+class WebSource(BaseModel):
+    id: str
+    title: str
+    url: str
 
 
 class Finding(BaseModel):
@@ -324,6 +354,8 @@ class Result(BaseModel):
     operations: list[OperationResult] = Field(default_factory=list)
     findings: list[Finding] = Field(default_factory=list)
     sources: list[Source] = Field(default_factory=list)
+    web_sources: list[WebSource] = Field(default_factory=list)
+    web_status: WebStatus = "off"
     coverage: list[Coverage] = Field(default_factory=list)
     actions: list[Action] = Field(default_factory=list)
     ai: list[AIUse] = Field(default_factory=list)

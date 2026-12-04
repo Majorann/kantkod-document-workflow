@@ -1,11 +1,12 @@
 import json
 import re
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
-from pydantic import Field
+from pydantic import Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
 from .. import deepseek
@@ -18,7 +19,7 @@ from .handlers import MODEL_ERRORS
 from .jobs import Jobs
 from .models import (
     Attachment, Catalog, CustomScenarioDraft, DocumentId, ExecutionContext, Run, RunRequest, SavedScenario,
-    StrictModel, Version, WizardRequest, WizardResult,
+    ScenarioDraft, ScenarioImportPreview, ScenarioTransfer, StrictModel, Version, WizardRequest, WizardResult,
 )
 from .office import MAX_FILE_BYTES, OfficeError, read_office
 
@@ -35,15 +36,31 @@ class AttachmentsRequest(StrictModel):
     document_ids: list[DocumentId] = Field(default_factory=list, max_length=20)
 
 
-def store_or_error(call, *args):
+class ChatMessage(StrictModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class ChatRequest(StrictModel):
+    messages: list[ChatMessage] = Field(min_length=1, max_length=9)
+    approved: StrictBool
+
+
+class ChatReply(StrictModel):
+    text: str
+
+
+def store_or_error(call, *args, **kwargs):
     try:
-        return call(*args)
+        return call(*args, **kwargs)
     except (OSError, ValueError):
         raise HTTPException(503, "Локальное хранилище сценариев недоступно.") from None
     except KeyError:
         raise HTTPException(404, "Пользовательский сценарий не найден.") from None
     except OverflowError:
         raise HTTPException(409, "Достигнут лимит сохранённых сценариев.") from None
+    except storage.ScenarioNameConflict:
+        raise HTTPException(409, "Сценарий с таким названием уже есть. Укажите другое название.") from None
 
 
 def scope(request: RunRequest):
@@ -93,6 +110,19 @@ def create_router(upload_pdf):
     @api.get("/catalog")
     def get_catalog() -> Catalog:
         return catalog()
+
+    @api.post("/chat")
+    def chat(request: ChatRequest) -> ChatReply:
+        if not request.approved:
+            raise HTTPException(403, "Подтвердите отправку сообщений в DeepSeek.")
+        if request.messages[-1].role != "user" or not request.messages[-1].content.strip():
+            raise HTTPException(422, "Последнее сообщение должно содержать вопрос пользователя.")
+        if not deepseek.live_available():
+            raise HTTPException(503, MODEL_REASON)
+        try:
+            return ChatReply(text=deepseek.request_chat([message.model_dump() for message in request.messages]))
+        except MODEL_ERRORS:
+            raise HTTPException(502, "DeepSeek не вернул полный ответ. Повторите запрос.") from None
 
     @api.post("/attachments")
     def attachments(request: AttachmentsRequest) -> list[Attachment]:
@@ -161,7 +191,7 @@ def create_router(upload_pdf):
         if any(versions[key] != request.versions[key] for key in versions.keys() & request.versions.keys()):
             raise HTTPException(409, "Версия одного из выбранных документов изменилась. Обновите прикрепления.")
         context = ExecutionContext(attached, mentioned, versions, query, request.scenario_id,
-                                   draft, operations, request.permissions)
+                                   draft, operations, request.permissions, request.public_query)
         try:
             run = jobs.submit(context, documents)
         except OverflowError:
@@ -194,12 +224,40 @@ def create_router(upload_pdf):
     def create_custom(request: CustomScenarioDraft) -> SavedScenario:
         return store_or_error(storage.save, request)
 
+    def check_import(transfer: ScenarioTransfer) -> None:
+        definitions = operation_catalog()
+        unavailable = [definitions[op.id].title for op in transfer.scenario.operations
+                       if not definitions[op.id].available]
+        if unavailable:
+            raise HTTPException(422, f"Недоступные операции: {', '.join(unavailable)}.")
+
+    @api.post("/custom/import/preview")
+    def preview_import(transfer: ScenarioTransfer) -> ScenarioImportPreview:
+        check_import(transfer)
+        existing = [*BUILTINS.values(), *store_or_error(storage.list_saved)]
+        return ScenarioImportPreview(transfer=transfer, name_conflict=any(
+            item.title.casefold() == transfer.scenario.title.casefold() for item in existing
+        ))
+
+    @api.post("/custom/import", status_code=201)
+    def save_import(transfer: ScenarioTransfer) -> SavedScenario:
+        check_import(transfer)
+        if any(item.title.casefold() == transfer.scenario.title.casefold() for item in BUILTINS.values()):
+            raise HTTPException(409, "Готовый сценарий с таким названием уже есть. Укажите другое название.")
+        return store_or_error(storage.save, transfer.scenario, unique_title=True)
+
     @api.get("/custom/{scenario_id}")
     def get_custom_scenario(scenario_id: DocumentId) -> SavedScenario:
         record = store_or_error(storage.get_saved, scenario_id)
         if record is None:
             raise HTTPException(404, "Пользовательский сценарий не найден.")
         return record
+
+    @api.get("/custom/{scenario_id}/export")
+    def export_custom(scenario_id: DocumentId) -> ScenarioTransfer:
+        record = get_custom_scenario(scenario_id)
+        draft = ScenarioDraft.model_validate(record.model_dump(include=set(ScenarioDraft.model_fields)))
+        return ScenarioTransfer(version=1, type="custom", scenario=draft)
 
     @api.put("/custom/{scenario_id}")
     def update_custom(scenario_id: DocumentId, request: CustomScenarioDraft) -> SavedScenario:

@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 
 from .models import (
-    AIUse, Action, Coverage, Finding, FindingStatus, Issue, OperationId, OperationResult, Source,
+    AIUse, Action, Coverage, Finding, FindingStatus, Issue, OperationId, OperationResult, Source, WebSource, WebStatus,
 )
 
 
@@ -12,6 +12,9 @@ class Output:
     state: str = "completed"
     findings: list[Finding] = field(default_factory=list)
     sources: dict[str, Source] = field(default_factory=dict)
+    web_status: WebStatus = "off"
+    web_markdown: str = ""
+    web_sources: list[WebSource] = field(default_factory=list)
     actions: list[Action] = field(default_factory=list)
     limitations: list[Issue] = field(default_factory=list)
     errors: list[Issue] = field(default_factory=list)

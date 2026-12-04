@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { readJson, sendJson, useResource } from "./ui.jsx";
-import { finalStates, ScenarioIcon, ScenarioRail, ScenarioReply } from "./scenario-ui.jsx";
+import { finalStates, ScenarioIcon, ScenarioReply } from "./scenario-ui.jsx";
+import { scenarioApi as api, scenarioChoices, scenarioInputIssue, ScenarioLibrary } from "./scenario-library.jsx";
 import "./scenario-workspace.css";
-
-const api = "/api/v1/scenarios";
+import "./scenario-library.css";
 const maxAttachments = 20;
 const defaultTitle = "Найти ответ с источниками";
 const impactRoles = [
@@ -38,6 +38,7 @@ function ocrState(doc, cards, service) {
 }
 
 const queryHints = {
+  consultation: ["Задайте вопрос…", ""],
   search: ["Спросите по прикреплённым документам…", ""],
   summary: ["О чём документ? Выдели сроки и ответственных…", "Оставьте поле пустым для общего обзора. Текст запроса задаёт акцент, например «Что меняется?»."],
   package: ["Проверка комплекта может идти без вопроса", "Проверка запускается по локальным правилам."],
@@ -50,39 +51,47 @@ const tasksPrompt = "Таблица поручений. Собери явно у
 
 function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, editor, busy, adding, canSubmit,
   library, attachFiles, attachLibrary, remove, toggleMention, onSubmit, fullPdf, consent, setConsent, notice,
-  scenario, onClearScenario, hints, ocr, retryOcr, summaryFormat, setSummaryFormat, impact, setImpact }) {
+  scenario, scenarios, onPickScenario, onClearScenario, hints, ocr, retryOcr, summaryFormat, setSummaryFormat, web, impact, setImpact }) {
   const [bookQuery, setBookQuery] = useState("");
-  const [mentionFilter, setMentionFilter] = useState("");
-  const [mentionIndex, setMentionIndex] = useState(0);
+  const [filter, setFilter] = useState("");
+  const [optionIndex, setOptionIndex] = useState(0);
   const fileInput = useRef(null);
-  const activeMention = useRef(null);
-  const options = documents.filter((doc) => fileLabel(doc).toLowerCase().includes(mentionFilter.toLowerCase()));
+  const activeToken = useRef(null);
+  const suggesting = menu === "mention" || menu === "scenario";
+  const options = menu === "scenario"
+    ? scenarios.filter(({ title }) => title.toLowerCase().includes(filter.toLowerCase()))
+    : documents.filter((doc) => fileLabel(doc).toLowerCase().includes(filter.toLowerCase()));
   const libraryOptions = (library.data ?? []).filter((doc) => !documents.some(({ id }) => id === doc.id)
     && doc.title.toLowerCase().includes(bookQuery.toLowerCase())).slice(0, 20);
 
-  function updateDraft(event) {
-    const { value, selectionStart } = event.target;
-    setDraft(value);
-    const match = /(?:^|\s)@([^\s@]*)$/.exec(value.slice(0, selectionStart));
+  function updateSuggestions({ value, selectionStart }) {
+    const match = /(?:^|\s)([$@])([^$@\n]*)$/.exec(value.slice(0, selectionStart));
     if (match) {
-      activeMention.current = { start: selectionStart - match[1].length - 1, end: selectionStart };
-      setMentionFilter(match[1]);
-      setMentionIndex(0);
-      setMenu("mention");
-    } else if (menu === "mention") {
+      activeToken.current = { start: selectionStart - match[2].length - 1, end: selectionStart };
+      setFilter(match[2].trim());
+      setOptionIndex(0);
+      setMenu(match[1] === "$" ? "scenario" : "mention");
+    } else if (suggesting) {
+      activeToken.current = null;
       setMenu(null);
     }
   }
 
-  function pickMention(doc) {
-    if (activeMention.current) {
-      const { start, end } = activeMention.current;
+  function pickOption(item) {
+    let caret = editor.current?.selectionStart;
+    if (activeToken.current) {
+      const { start, end } = activeToken.current;
       setDraft(draft.slice(0, start) + draft.slice(end));
+      caret = start;
     }
-    activeMention.current = null;
-    toggleMention(doc.id);
+    activeToken.current = null;
+    if (menu === "scenario") onPickScenario(item.id);
+    else toggleMention(item.id);
     setMenu(null);
-    editor.current?.focus();
+    window.requestAnimationFrame(() => {
+      editor.current?.focus();
+      if (caret != null) editor.current?.setSelectionRange(caret, caret);
+    });
   }
 
   function handleKey(event) {
@@ -91,14 +100,14 @@ function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, 
       event.preventDefault();
       editor.current?.focus();
       setMenu(null);
-    } else if (menu === "mention" && options.length && ["ArrowUp", "ArrowDown"].includes(event.key)) {
+    } else if (suggesting && options.length && ["ArrowUp", "ArrowDown"].includes(event.key)) {
       event.preventDefault();
       const direction = event.key === "ArrowDown" ? 1 : -1;
-      setMentionIndex((index) => (index + direction + options.length) % options.length);
+      setOptionIndex((index) => (index + direction + options.length) % options.length);
     } else if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      if (menu === "mention") {
-        if (options[mentionIndex]) pickMention(options[mentionIndex]);
+      if (suggesting) {
+        if (options[optionIndex]) pickOption(options[optionIndex]);
       } else {
         event.currentTarget.form.requestSubmit();
       }
@@ -120,7 +129,7 @@ function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, 
       <div className="scenario-inputbox">
         {scenario && <div className="scenario-composer-tags">
           <span className="scenario-mode-tag" aria-label="Выбранный сценарий">
-            <ScenarioIcon name={scenario.icon} />{scenario.title}
+            <ScenarioIcon name={scenario.icon} />{"$" + scenario.title}
             <button type="button" aria-label="Убрать сценарий" disabled={busy} onClick={onClearScenario}>
               <ScenarioIcon name="close" />
             </button>
@@ -184,10 +193,13 @@ function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, 
         )}
         <div className="scenario-inputrow">
           {!impact && <textarea ref={editor} rows={1} maxLength={4000} value={draft} aria-label="Вопрос или запрос"
-            placeholder={documents.length || scenario ? hints[0] : "Прикрепите файл и задайте вопрос…"}
-            onChange={updateDraft} onKeyDown={handleKey} aria-autocomplete="list"
-            aria-controls={menu === "mention" ? "scenario-mentions" : undefined}
-            aria-activedescendant={menu === "mention" && options[mentionIndex] ? `scenario-option-${mentionIndex}` : undefined} />}
+            placeholder={documents.length || scenario ? hints[0] : "Прикрепите файл, задайте вопрос или введите $…"}
+            onChange={(event) => {
+              setDraft(event.currentTarget.value);
+              updateSuggestions(event.currentTarget);
+            }} onClick={(event) => updateSuggestions(event.currentTarget)} onKeyDown={handleKey} aria-autocomplete="list"
+            aria-controls={suggesting ? "scenario-suggestions" : undefined}
+            aria-activedescendant={suggesting && options[optionIndex] ? "scenario-option-" + optionIndex : undefined} />}
           <div className="scenario-input-actions">
             <input type="file" ref={fileInput} hidden accept=".pdf,.docx,.xlsx" multiple aria-label="Загрузить PDF, DOCX или XLSX"
               onChange={(event) => {
@@ -201,9 +213,9 @@ function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, 
             </button>
             {!impact && <button type="button" className="scenario-icon-button" disabled={!documents.length || busy}
               aria-label="Упомянуть документ" title="Упомянуть документ" aria-expanded={menu === "mention"} onClick={() => {
-                activeMention.current = null;
-                setMentionFilter("");
-                setMentionIndex(0);
+                activeToken.current = null;
+                setFilter("");
+                setOptionIndex(0);
                 setMenu(menu === "mention" ? null : "mention");
                 editor.current?.focus();
               }}><ScenarioIcon name="at" /></button>}
@@ -217,6 +229,22 @@ function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, 
             )}
           </div>
         </div>
+        {web && <div className="scenario-web-options">
+          <label>
+            <input type="checkbox" checked={web.enabled && mentionIds.length === 0}
+              disabled={busy || mentionIds.length > 0} onChange={(event) => web.setEnabled(event.target.checked)} />
+            Искать в интернете
+          </label>
+          {mentionIds.length > 0 && <small>Запрос с @ ищет только в выбранных файлах.</small>}
+          {web.enabled && mentionIds.length === 0 && (documents.length > 0 ? (
+            <label>
+              Публичный вопрос для поиска
+              <input type="text" value={web.query} maxLength={1000} disabled={busy}
+                onChange={(event) => web.setQuery(event.target.value)} />
+              <small>Введите только открытые сведения. В DeepSeek для веб-поиска уйдёт этот вопрос.</small>
+            </label>
+          ) : <small>В DeepSeek уйдёт текст вопроса. Используйте только открытые сведения (до 1000 символов).</small>)}
+        </div>}
         {hints[1] && <small className="scenario-query-hint">{hints[1]}</small>}
         {menu === "attach" && (
           <div className="scenario-popover" onKeyDown={(event) => {
@@ -235,18 +263,23 @@ function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, 
             </div>
           </div>
         )}
-        {menu === "mention" && (
+        {suggesting && (
           <div className="scenario-popover">
-            <strong>Упомянуть прикреплённый документ</strong>
-            <ul id="scenario-mentions" className="scenario-popover-options" role="listbox" aria-label="Прикреплённые документы">
-              {options.map((doc, index) => (
-                <li key={doc.id} role="option" aria-selected={index === mentionIndex} id={`scenario-option-${index}`}
-                  onMouseDown={(event) => event.preventDefault()} onClick={() => pickMention(doc)}>
-                  <ScenarioIcon name="at" />{attachmentLabel(doc, documents)}{mentionIds.includes(doc.id) ? " · выбран" : ""}
+            <strong>{menu === "scenario" ? "Выбрать сценарий" : "Упомянуть прикреплённый документ"}</strong>
+            <ul id="scenario-suggestions" className="scenario-popover-options" role="listbox"
+              aria-label={menu === "scenario" ? "Сценарии" : "Прикреплённые документы"}>
+              {options.map((item, index) => (
+                <li key={item.id} role="option" aria-selected={index === optionIndex} id={"scenario-option-" + index}
+                  onMouseDown={(event) => event.preventDefault()} onClick={() => pickOption(item)}>
+                  {menu === "scenario" ? <>
+                    <ScenarioIcon name={item.icon} />{item.title}<small>{item.builtin ? "Готовый" : "Мой"}</small>
+                  </> : <>
+                    <ScenarioIcon name="at" />{attachmentLabel(item, documents)}{mentionIds.includes(item.id) ? " · выбран" : ""}
+                  </>}
                 </li>
               ))}
             </ul>
-            {!options.length && <p role="status">Среди прикреплённых файлов совпадений нет.</p>}
+            {!options.length && <p role="status">{menu === "scenario" ? "Сценарии не найдены." : "Среди прикреплённых файлов совпадений нет."}</p>}
           </div>
         )}
       </div>
@@ -257,13 +290,18 @@ function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, 
   );
 }
 
-export function ScenarioWorkspace({ active, library, recognition }) {
-  const catalog = useResource(active ? `${api}/catalog` : null);
-  const custom = useResource(active ? `${api}/custom` : null);
+const libraryHash = "#/scenarios";
+
+export function ScenarioWorkspace({ library, recognition }) {
+  const catalog = useResource(api + "/catalog");
+  const custom = useResource(api + "/custom");
+  const [libraryOpen, setLibraryOpen] = useState(() => window.location.hash === libraryHash);
   const [documents, setDocuments] = useState([]);
   const [mentionIds, setMentionIds] = useState([]);
   const [draft, setDraft] = useState("");
   const [selected, setSelected] = useState("search");
+  const [allowWeb, setAllowWeb] = useState(false);
+  const [publicQuery, setPublicQuery] = useState("");
   const [summaryFormat, setSummaryFormat] = useState("paragraph");
   const [impact, setImpact] = useState({});
   const [explicitScenario, setExplicitScenario] = useState(false);
@@ -274,6 +312,7 @@ export function ScenarioWorkspace({ active, library, recognition }) {
   const [adding, setAdding] = useState(false);
   const [starting, setStarting] = useState(false);
   const editor = useRef(null);
+  const focusChat = useRef(false);
   const latest = useRef(null);
   const inFlight = useRef(false);
   const attaching = useRef(false);
@@ -283,8 +322,8 @@ export function ScenarioWorkspace({ active, library, recognition }) {
   const runId = pending ? lastTurn.run?.id : null;
   const turnId = lastTurn?.id;
   const busy = starting || !!pending;
-  const configuration = catalog.data?.builtins.find((item) => item.id === selected)?.draft
-    ?? custom.data?.find((item) => item.id === selected);
+  const scenarios = scenarioChoices(catalog.data, custom.data);
+  const configuration = scenarios.find(({ id }) => id === selected);
   const hasFullReview = configuration?.operations.some(({ id }) => id === "full_ai");
   const isImpact = selected === "change_impact";
   const impactIds = impactRoles.map(([key]) => impact[key]);
@@ -293,13 +332,56 @@ export function ScenarioWorkspace({ active, library, recognition }) {
   const cards = new Map((library.data ?? []).map((card) => [card.id, card]));
   const scopedOcr = (isImpact ? documents.filter(({ id }) => impactIds.includes(id)) : localScope(documents, mentionIds))
     .some((doc) => ocrState(doc, cards, recognition)?.waiting);
-  const ocrBlocksRun = scopedOcr && selected !== "spelling";
+  const ocrBlocksRun = scopedOcr && configuration?.operations.some(({ id }) => id !== "spelling");
   const pdfIds = documents.filter(({ format }) => format === "pdf").map(({ id }) => id).join(",");
   const ocrRevision = recognition.status?.revision;
   const fullPdf = hasFullReview && !scopedOcr ? selectedPdf(documents, mentionIds) : null;
   const consentCurrent = fullPdf && consent?.id === fullPdf.id && consent.version === fullPdf.version;
-  const canSubmit = !busy && !adding && !ocrBlocksRun && documents.length > 0 && (selected !== "search" || !!draft.trim())
-    && (selected !== "full_ai" || !!consentCurrent) && (!isImpact || impactReady);
+  const consultation = selected === "consultation";
+  const useWeb = consultation && allowWeb && mentionIds.length === 0;
+  const webQuery = useWeb ? (documents.length ? publicQuery.trim() : draft.trim()) : "";
+  const webQueryValid = !!webQuery && webQuery.length <= 1000;
+  const scopedDocuments = isImpact ? documents.filter(({ id }) => impactIds.includes(id)) : localScope(documents, mentionIds);
+  const inputIssue = scenarioInputIssue(configuration, scopedDocuments, catalog.data, consentCurrent, { checkConsent: !scopedOcr, allowWeb: useWeb });
+  const unbound = /(?:^|\s)[$@]/.test(draft);
+  const canSubmit = !busy && !adding && !ocrBlocksRun && !inputIssue && !unbound
+    && (selected !== "search" || !!draft.trim())
+    && (!consultation || !!draft.trim() || webQueryValid)
+    && (!useWeb || webQueryValid) && (!isImpact || impactReady);
+
+  useEffect(() => {
+    function readRoute() {
+      setLibraryOpen(window.location.hash === libraryHash);
+      setMenu(null);
+    }
+    window.addEventListener("hashchange", readRoute);
+    return () => window.removeEventListener("hashchange", readRoute);
+  }, []);
+
+  useEffect(() => {
+    if (!libraryOpen && focusChat.current) {
+      focusChat.current = false;
+      editor.current?.focus();
+    }
+  }, [libraryOpen]);
+
+  function pickScenario(id) {
+    setSelected(id);
+    setAllowWeb(false);
+    setPublicQuery("");
+    setSummaryFormat("paragraph");
+    setExplicitScenario(true);
+    setConsent(null);
+    setMenu(null);
+    setNotice("");
+  }
+
+  function useInChat(id) {
+    pickScenario(id);
+    focusChat.current = true;
+    window.location.hash = "/chat";
+    setLibraryOpen(false);
+  }
 
   useEffect(() => {
     if (!pdfIds || ocrRevision == null) return;
@@ -332,9 +414,9 @@ export function ScenarioWorkspace({ active, library, recognition }) {
   }
 
   useEffect(() => {
-    if (!active || !turnId || !latest.current) return;
+    if (libraryOpen || !turnId || !latest.current) return;
     latest.current.scrollIntoView({ block: "start" });
-  }, [active, turnId]);
+  }, [libraryOpen, turnId]);
 
   useEffect(() => {
     if (!runId) return;
@@ -414,16 +496,21 @@ export function ScenarioWorkspace({ active, library, recognition }) {
   async function launch(settings) {
     if (inFlight.current || pending || attaching.current) return;
     const ids = settings.documents.map(({ id }) => id);
-    if (!ids.length) return;
+    const config = scenarios.find(({ id }) => id === settings.scenario);
+    const allowWeb = config?.id === "consultation" && !!settings.allowWeb && !settings.mentionIds.length;
     const scope = (docs) => settings.impact
       ? impactRoles.map(([key]) => docs.find(({ id }) => id === settings.impact[key])).filter(Boolean)
       : localScope(docs, settings.mentionIds);
-    if (settings.scenario !== "spelling" && scope(settings.documents).some((doc) => ocrState(doc, cards, recognition)?.waiting)) {
+    const issue = scenarioInputIssue(config, scope(settings.documents), catalog.data, null,
+      { checkConsent: false, allowWeb });
+    if (issue) { setNotice(issue); return; }
+    if (config.operations.some(({ id }) => id !== "spelling") &&
+      scope(settings.documents).some((doc) => ocrState(doc, cards, recognition)?.waiting)) {
       setNotice("Распознаю PDF. Запрос можно отправить после распознавания.");
       return;
     }
-    if (/(?:^|\s)@/.test(settings.question)) {
-      setNotice("Выберите документ из подсказок @ или уберите незавершённое упоминание.");
+    if (/(?:^|\s)[$@]/.test(settings.question)) {
+      setNotice("Выберите сценарий через $ или документ через @ из подсказок.");
       return;
     }
     inFlight.current = true;
@@ -433,33 +520,42 @@ export function ScenarioWorkspace({ active, library, recognition }) {
     const id = crypto.randomUUID();
     let added = false;
     try {
-      const fresh = await sendJson(`${api}/attachments`, "POST", { document_ids: ids });
+      const fresh = ids.length ? await sendJson(`${api}/attachments`, "POST", { document_ids: ids }) : [];
       setDocuments((current) => current.map((doc) => fresh.find((item) => item.id === doc.id) ?? doc));
       const pdf = selectedPdf(fresh, settings.mentionIds);
-      const fullText = pdf && settings.consent?.id === pdf.id && settings.consent.version === pdf.version
+      const fullText = config.operations.some(({ id }) => id === "full_ai") &&
+        pdf && settings.consent?.id === pdf.id && settings.consent.version === pdf.version
         ? { document_id: pdf.id, version: pdf.version, approved: true } : null;
-      if (settings.scenario === "full_ai" && !fullText) {
+      const scoped = scope(fresh);
+      const freshIssue = scenarioInputIssue(config, scoped, catalog.data, fullText, { allowWeb });
+      if (freshIssue) {
         setConsent(null);
-        setNotice("Подтвердите передачу текста текущей версии PDF.");
+        setNotice(freshIssue);
         return;
       }
-      const scoped = scope(fresh);
-      const labels = scoped.map((doc, index) => {
+      const impactScoped = scope(fresh);
+      const labels = impactScoped.map((doc, index) => {
         const prefix = settings.impact ? `${impactRoles[index][1]}: ` : settings.mentionIds.length ? "@" : "";
         return prefix + attachmentLabel(doc, fresh);
       });
-      const { question, scenario, mentionIds, title, icon, summaryFormat } = settings;
+      const { question, scenario, mentionIds, title, icon, summaryFormat, publicQuery } = settings;
       setTurns((current) => [...current, { question, scenario, mentionIds, title, icon, summaryFormat,
         documents: fresh, id, labels, impact: settings.impact }]);
       added = true;
-      setDraft("");
+      if (settings.submittedDraft != null) {
+        setDraft((current) => current === settings.submittedDraft ? "" : current);
+      }
+      setAllowWeb(false);
+      setPublicQuery("");
       const run = await sendJson(`${api}/runs`, "POST", {
         scenario_id: scenario, query: summaryFormat === "tasks" ? `${tasksPrompt} ${question}`.trim() : question,
+        public_query: publicQuery ?? "",
         document_ids: ids,
         mention_ids: settings.mentionIds,
         ...(settings.impact && { change_impact: settings.impact }),
         versions: Object.fromEntries(scoped.filter((doc) => doc.version).map((doc) => [doc.id, doc.version])),
         permissions: {
+          allow_web: !!allowWeb,
           allow_model: !!fullText || !!settings.excerptIds?.length,
           full_text: fullText,
           excerpt_ids: settings.excerptIds ?? [],
@@ -479,6 +575,8 @@ export function ScenarioWorkspace({ active, library, recognition }) {
     setDocuments(turn.documents);
     setMentionIds(turn.mentionIds);
     setSelected(nextScenario);
+    setAllowWeb(false);
+    setPublicQuery("");
     setSummaryFormat(nextScenario === "summary" ? turn.summaryFormat ?? "paragraph" : "paragraph");
     setImpact(nextScenario === "change_impact" ? turn.impact : {});
     setExplicitScenario(nextScenario !== "search");
@@ -499,32 +597,35 @@ export function ScenarioWorkspace({ active, library, recognition }) {
   }
 
   return (
-    <main className="scenario-workspace" hidden={!active}>
+    <div className="scenario-workspace">
+      <nav className="scenario-navigation" aria-label="Основная навигация">
+        <a href="#/chat" aria-current={!libraryOpen ? "page" : undefined}>Чат</a>
+        <a href={libraryHash} aria-current={libraryOpen ? "page" : undefined}>Библиотека сценариев</a>
+      </nav>
+      <div hidden={!libraryOpen}>
+        <ScenarioLibrary active={libraryOpen} catalog={catalog} custom={custom} choices={scenarios} onUse={useInChat} />
+      </div>
+      <main className="scenario-chat" hidden={libraryOpen}>
       <section className="scenario-dialog" aria-labelledby="scenario-heading">
         <h1 id="scenario-heading">Поиск по документам</h1>
         <div className="scenario-conversation" aria-label="Диалог">
           {turns.length === 0 && <p className="scenario-empty">
-            Прикрепите документы, затем задайте вопрос или выберите сценарий.
+            Прикрепите документы, затем задайте вопрос или выберите сценарий через $.
           </p>}
           {turns.map((turn) => (
             <div key={turn.id} ref={turn.id === turnId ? latest : null} className="scenario-turn-anchor">
               <ScenarioReply turn={turn} busy={busy || adding} onCancel={cancel} topics={catalog.data?.topics}
                 canReviewPackage={catalog.data?.wizard === "available"}
-                onSendToModel={catalog.data?.wizard === "available" && ["search", "summary"].includes(turn.scenario)
+                onSendToModel={catalog.data?.wizard === "available" && ["search", "summary", "consultation"].includes(turn.scenario)
                   ? (excerptIds) => {
                     restore(turn, turn.scenario);
-                    launch({ ...turn, consent: null, excerptIds });
+                    launch({ ...turn, consent: null, excerptIds, allowWeb: false, publicQuery: "" });
                   }
                   : undefined}
-                onFollowUp={() => restore(turn, "search")}
+                onFollowUp={() => restore(turn, turn.scenario === "consultation" ? "consultation" : "search")}
                 onRerun={() => {
                   restore(turn, turn.scenario);
-                  if (turn.scenario === "full_ai") {
-                    setDraft(turn.question);
-                    setNotice("Подтвердите передачу текста и запустите проверку.");
-                  } else {
-                    launch({ ...turn, consent: null });
-                  }
+                  setDraft(turn.question);
                 }}
                 onAttach={() => { if (!busy) { restore(turn, turn.scenario); setMenu("attach"); } }} />
             </div>
@@ -533,11 +634,17 @@ export function ScenarioWorkspace({ active, library, recognition }) {
         <ScopeComposer documents={documents} mentionIds={isImpact ? [] : mentionIds} draft={draft} setDraft={setDraft} editor={editor}
           library={library} attachFiles={attachFiles} attachLibrary={attachLibrary} menu={menu} setMenu={setMenu}
           busy={busy} adding={adding} fullPdf={fullPdf} consent={consent} setConsent={setConsent} canSubmit={canSubmit}
+          web={consultation ? { enabled: allowWeb, setEnabled: setAllowWeb, query: publicQuery, setQuery: setPublicQuery } : null}
           summaryFormat={selected === "summary" ? summaryFormat : null} setSummaryFormat={setSummaryFormat}
           impact={isImpact ? impact : null} setImpact={setImpact}
-          notice={notice || (selected === "full_ai" && !scopedOcr && !fullPdf ? "Для полной проверки выберите один PDF." : "")}
-          scenario={explicitScenario ? configuration : null} onClearScenario={() => {
+          notice={notice || (unbound && menu !== "scenario" && menu !== "mention"
+            ? "Выберите сценарий через $ или документ через @ из подсказок."
+            : !busy && !adding && (explicitScenario || documents.length) ? inputIssue : "")}
+          scenario={explicitScenario ? configuration : null} scenarios={scenarios} onPickScenario={pickScenario}
+          onClearScenario={() => {
             setSelected("search");
+            setAllowWeb(false);
+            setPublicQuery("");
             setExplicitScenario(false);
             setConsent(null);
             setNotice("");
@@ -561,20 +668,13 @@ export function ScenarioWorkspace({ active, library, recognition }) {
             setConsent(null);
           }}
           onSubmit={() => launch({
-            documents, mentionIds: isImpact ? [] : mentionIds, scenario: selected, question: isImpact ? "" : draft.trim(),
-            impact: isImpact ? impact : null,
+            documents, mentionIds: isImpact ? [] : mentionIds, scenario: selected, question: isImpact ? "" : draft.trim(), submittedDraft: draft,
+            impact: isImpact ? impact : null, allowWeb: useWeb, publicQuery: webQuery,
             summaryFormat: selected === "summary" ? summaryFormat : null,
             consent: hasFullReview ? consent : null, title: configuration?.title ?? defaultTitle, icon: configuration?.icon,
           })} />
       </section>
-      <ScenarioRail catalog={catalog} custom={custom} selected={selected} onSelect={(id) => {
-        setSelected(id);
-        setSummaryFormat("paragraph");
-        setExplicitScenario(true);
-        setConsent(null);
-        setMenu(null);
-        setNotice("");
-      }} />
-    </main>
+      </main>
+    </div>
   );
 }

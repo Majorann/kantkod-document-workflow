@@ -113,6 +113,27 @@ class ScenarioApiTest(unittest.TestCase):
     def upload(self, filename, data):
         return self.json("POST", "/documents", 201, params={"filename": filename}, content=data)
 
+    def test_chat_requires_consent_and_sends_only_messages(self):
+        messages = [{"role": "user", "content": "Назови число после четырёх."}]
+        env = {
+            "DEEPSEEK_MODE": "live", "DEEPSEEK_API_KEY": "test-key",
+            "DEEPSEEK_DATA_TRANSFER_APPROVED": "true",
+        }
+        with patch("backend.deepseek._completion", return_value={"content": "Пять."}) as transport:
+            self.json("POST", "/chat", 503, json={"approved": True, "messages": messages})
+            with patch.dict(os.environ, env):
+                self.json("POST", "/chat", 403, json={"approved": False, "messages": messages})
+                self.json("POST", "/chat", 422, json={
+                    "approved": True, "messages": messages, "document_ids": ["private"],
+                })
+                transport.assert_not_called()
+                self.assertEqual(self.json("POST", "/chat", json={
+                    "approved": True, "messages": messages,
+                }), {"text": "Пять."})
+                self.assertEqual(transport.call_args.args[0]["messages"][1:], messages)
+                transport.return_value = {"content": " "}
+                self.json("POST", "/chat", 502, json={"approved": True, "messages": messages})
+
     def pdf(self, doc_id, pages, total_pages=None):
         path = self.root / f"{doc_id}.pdf"
         blank_pdf(path, total_pages or len(pages))
@@ -187,6 +208,115 @@ class ScenarioApiTest(unittest.TestCase):
         empty = self.result(query="Срок?")
         self.assertFalse(empty["sources"])
         self.assertIn("Прикрепите", empty["summary"])
+
+    def test_consultation_mention_blocks_web_and_checks_file_quote(self):
+        first = self.upload("Инструкция.docx", word("Срок ответа 15 дней."))
+        second = self.upload("Инструкция.docx", word("Срок ответа 30 дней."))
+        args = {
+            "scenario_id": "consultation", "document_ids": [first["id"], second["id"]],
+            "query": f"Срок ответа в {first['mention']}?",
+            "public_query": "What is the height of the Eiffel Tower?",
+            "permissions": {"allow_web": True},
+        }
+        local = self.result(**args)
+        source, = [item for item in local["sources"] if "15 дней" in item["quote"]]
+        self.assertIn(source["original_url"], local["markdown"])
+        self.assertEqual(source["document_id"], first["id"])
+        self.assertEqual(local["web_status"], "not_used")
+        args["permissions"].update(allow_model=True, excerpt_ids=[source["id"]])
+        env = {"DEEPSEEK_MODE": "live", "DEEPSEEK_DATA_TRANSFER_APPROVED": "true", "DEEPSEEK_API_KEY": "synthetic"}
+        with patch.dict(os.environ, env), patch("backend.deepseek._completion") as transport:
+            transport.return_value = {"reasoning_content": "private reasoning", "content": json.dumps({"citations": [
+                {"fragment_id": source["id"], "quote": "Срок ответа 15 дней."},
+            ]})}
+            result = self.result(**args)
+            transport.assert_called_once()
+            request = transport.call_args.args[0]
+            self.assertEqual(request["thinking"], {"type": "enabled"})
+            self.assertEqual(request["reasoning_effort"], "high")
+            self.assertNotIn("tools", request)
+            self.assertIn("Цитата подтверждена", result["findings"][0]["title"])
+            self.assertNotIn("private reasoning", json.dumps(result))
+            self.assertEqual(result["web_status"], "not_used")
+            transport.return_value["content"] = json.dumps({"citations": [
+                {"fragment_id": source["id"], "quote": "Срок ответа 30 дней."},
+            ]})
+            rejected = self.result(**args)
+            self.assertFalse(any(item["status"] == "confirmed" for item in rejected["findings"]))
+            self.assertEqual(rejected["errors"][0]["code"], "model_answer_unverified")
+
+    def test_consultation_web_links_use_provider_annotations_and_public_input(self):
+        card = self.upload("Внутренний.docx", word("Внутренний срок ответа 15 дней."))
+        question = "Какая редакция публичного акта сейчас действует?"
+        args = {
+            "scenario_id": "consultation", "document_ids": [card["id"]],
+            "query": "Какой внутренний срок ответа?", "public_query": question,
+            "permissions": {"allow_web": True},
+        }
+        first = "🗂 Опубликована исходная редакция."
+        url = "https://publication.pravo.gov.ru/document/example"
+        message = {
+            "content": first + " https://made-up.invalid",
+            "reasoning_content": "private reasoning",
+            "annotations": [{"type": "url_citation", "url_citation": {
+                "url": url, "title": "Официальная публикация", "start_index": 2, "end_index": len(first),
+            }}],
+            "server_tool_calls": [{"calls": [{"type": "deepseek_web_search", "status": "completed"}]}],
+        }
+        env = {"DEEPSEEK_MODE": "live", "DEEPSEEK_DATA_TRANSFER_APPROVED": "true", "DEEPSEEK_API_KEY": "synthetic"}
+        with patch.dict(os.environ, env), patch("backend.deepseek._completion", return_value=message) as transport:
+            result = self.result(**args)
+            transport.assert_called_once()
+            request = transport.call_args.args[0]
+            self.assertEqual(request["model"], "deepseek-flash")
+            self.assertEqual(request["tools"], [{"type": "deepseek_web_search"}])
+            self.assertNotIn("response_format", request)
+            self.assertEqual(request["messages"][-1]["content"], question)
+            self.assertNotIn("Внутренний", str(request))
+            self.assertIn("официальную публикацию", request["messages"][0]["content"])
+            self.assertEqual(result["web_status"], "cited")
+            self.assertEqual([item["url"] for item in result["web_sources"]], [url])
+            self.assertIn(f" [Официальная публикация](<{url}>)", result["markdown"])
+            self.assertNotIn("](<https://made-up.invalid", result["markdown"])
+            self.assertNotIn("private reasoning", json.dumps(result))
+            self.assertIn("Актуальность редакции отдельно не подтверждена", result["markdown"])
+            self.assertIn("### По файлам", result["markdown"])
+            self.assertIn("### По интернет-источникам", result["markdown"])
+
+            transport.reset_mock()
+            args.update(document_ids=[], query="", public_query="Прочитай https://example.com/public")
+            transport.return_value = {**message, "server_tool_calls": []}
+            unused = self.result(**args)
+            self.assertEqual(transport.call_args.args[0]["tools"], [{"type": "deepseek_read_url"}])
+            self.assertEqual(unused["web_status"], "not_used")
+            self.assertFalse(unused["web_sources"])
+            self.assertNotIn(url, unused["markdown"])
+
+            transport.return_value = {
+                **message, "server_tool_calls": [{"calls": [{"type": "deepseek_read_url", "status": "completed"}]}],
+            }
+            read = self.result(**args)
+            self.assertEqual(read["web_status"], "cited")
+            self.assertEqual(read["web_sources"][0]["url"], url)
+
+            transport.return_value = {**message, "annotations": []}
+            uncited = self.result(**{**args, "public_query": question})
+            self.assertEqual(uncited["web_status"], "no_sources")
+            self.assertNotIn(first, uncited["markdown"])
+
+            transport.reset_mock()
+            result = self.result(**{**args, "permissions": {"allow_web": False}})
+            transport.assert_not_called()
+            self.assertEqual(result["web_status"], "off")
+
+            transport.side_effect = deepseek.ModelUnavailable("synthetic network error")
+            result = self.result(**args)
+            self.assertEqual(result["web_status"], "unavailable")
+            self.assertFalse(result["web_sources"])
+            self.assertIn("Веб-источники не проверены", result["markdown"])
+        unavailable = self.result(**args)
+        self.assertEqual(unavailable["web_status"], "unavailable")
+        self.assertFalse(unavailable["web_sources"])
 
     def test_search_reads_native_pdf_and_rejects_malformed_office(self):
         buffer = BytesIO()
@@ -311,6 +441,7 @@ class ScenarioApiTest(unittest.TestCase):
             self.assertEqual(interpretation["source_ids"], [source["id"]])
             self.assertEqual(interpretation["detail"], purpose["summary"])
             self.assertEqual(transport.call_args.args[0]["question"], args["query"])
+            self.assertFalse(transport.call_args.kwargs["thinking"])
 
             purpose["citations"][0]["quote"] = "45 календарных дней"
             transport.return_value = deepseek.ModelResponse(mock=False, data=purpose)
@@ -351,6 +482,46 @@ class ScenarioApiTest(unittest.TestCase):
         response = self.client.delete(f"{API}/custom/{scenario_id}")
         self.assertEqual(response.status_code, 204)
         self.json("POST", "/runs", 404, json=args)
+
+    def test_custom_transfer_validates_without_saving_and_round_trips_operations(self):
+        doc = self.upload("Регламент.docx", word("Подготовить ответ в течение 10 дней."))
+        draft = {
+            "title": "Сводка сроков", "description": "Сроки из текста", "instruction": "Учитывай сроки.",
+            "formats": ["docx"], "operations": [{"id": "summary", "topics": ["deadlines"]}],
+            "icon": "summary", "color": "teal",
+        }
+        source = self.json("POST", "/custom", 201, json=draft)
+        transfer = self.json("GET", f"/custom/{source['id']}/export")
+        self.assertEqual(set(transfer), {"version", "type", "scenario"})
+        self.assertEqual(transfer["version"], 1)
+        self.assertEqual(transfer["type"], "custom")
+        self.assertEqual({**transfer["scenario"], "operations": [
+            {"id": op["id"], "topics": op["topics"]} for op in transfer["scenario"]["operations"]
+        ]}, draft)
+        preview = self.json("POST", "/custom/import/preview", json=transfer)
+        self.assertTrue(preview["name_conflict"])
+        self.json("POST", "/custom/import", 409, json=transfer)
+        invalid = (
+            {**transfer, "version": True}, {**transfer, "version": 2},
+            {**transfer, "permissions": {"allow_model": True}},
+            {**transfer, "scenario": {**transfer["scenario"], "icon": "<svg/>"}},
+            {**transfer, "scenario": {**transfer["scenario"], "operations": [{"id": "web_search"}]}},
+            {**transfer, "scenario": {**transfer["scenario"], "operations": [{"id": "full_ai"}], "formats": ["pdf"]}},
+        )
+        for item in invalid:
+            with self.subTest(item=item):
+                self.json("POST", "/custom/import/preview", 422, json=item)
+                self.json("POST", "/custom/import", 422, json=item)
+        self.assertEqual(self.json("GET", "/custom"), [source])
+        transfer["scenario"]["title"] += " (копия)"
+        copy = self.json("POST", "/custom/import", 201, json=transfer)
+        self.assertNotEqual(source["id"], copy["id"])
+        first = self.result(scenario_id=source["id"], document_ids=[doc["id"]])
+        second = self.result(scenario_id=copy["id"], document_ids=[doc["id"]])
+        for field in ("operations", "findings", "sources", "coverage", "ai"):
+            self.assertEqual(first[field], second[field])
+        self.assertTrue(second["sources"])
+        self.assertEqual(second["ai"][0]["state"], "not_requested")
 
     def impact_inputs(self, instruction, *, pages=1, old=None, new=None):
         duty = "Отдел готовит ответ на первичное обращение в течение {} календарных дней со дня регистрации обращения."
@@ -492,7 +663,8 @@ class ScenarioApiTest(unittest.TestCase):
         seen = []
         fail_block = True
 
-        def provider(data, instructions, max_tokens):
+        def provider(data, instructions, max_tokens, *, thinking):
+            self.assertTrue(thinking)
             fragments = data["fragments"]
             if fragments[0]["fragment_id"].startswith("fact-"):
                 cites = [
@@ -554,7 +726,8 @@ class ScenarioApiTest(unittest.TestCase):
         ])
         card = self.json("GET", "/documents/synthetic-conflict")
 
-        def provider(data, instructions, max_tokens):
+        def provider(data, instructions, max_tokens, *, thinking):
+            self.assertTrue(thinking)
             fragments = data["fragments"]
             if fragments[0]["fragment_id"].startswith("fact-"):
                 quotes = [{"fragment_id": row["fragment_id"], "quote": json.loads(row["text"])["quote"]}
@@ -587,7 +760,8 @@ class ScenarioApiTest(unittest.TestCase):
         release = Event()
         attempts = 0
 
-        def provider(data, instructions, max_tokens):
+        def provider(data, instructions, max_tokens, *, thinking):
+            self.assertTrue(thinking)
             nonlocal attempts
             attempts += 1
             if attempts == 2:

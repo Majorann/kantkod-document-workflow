@@ -230,7 +230,8 @@ def model_excerpts(context, texts, passages, output, instructions, response_type
         response = deepseek.request_json(
             fragments, approved_fragment_ids=frozenset(permitted), question=context.query or None,
             case_instructions=context.scenario.instruction, instructions=instructions,
-            max_tokens=3000 if response_type is TasksAnswer else 1024,
+            max_tokens=8192 if operation == "consultation" else 3000 if response_type is TasksAnswer else 1024,
+            thinking=operation == "consultation",
         )
         if response.mock:
             raise ValueError("Mock response")

@@ -4,6 +4,7 @@ from threading import Event
 
 from ..core.ocr import RecognitionInterrupted
 from .catalog import BUILTINS, operation_catalog
+from .consultation import web_consultation
 from .change_impact import ROLE_LABELS, change_impact, needs_review
 from .documents import Selected, extract
 from .full_analysis import run_full
@@ -20,10 +21,14 @@ def make_result(context, documents, outputs):
     for output in outputs:
         sources.update(output.sources)
         actions.extend(output.actions)
+    consultation = next((output for output in outputs if output.operation == "consultation"), None)
     unique_actions = {action.model_dump_json(): action for action in actions}
     return Result(
         scenario_id=context.scenario_id, document_ids=[document.card.id for document in documents],
-        summary=context.scenario.title if documents else "Прикрепите один или несколько документов.",
+        summary=context.scenario.title if documents or consultation else "Прикрепите один или несколько документов.",
+        markdown=consultation.web_markdown if consultation else "",
+        web_status=consultation.web_status if consultation else "off",
+        web_sources=consultation.web_sources if consultation else [],
         operations=[output.row() for output in outputs],
         findings=[item for output in outputs for item in output.findings],
         sources=list(sources.values()), coverage=[output.coverage for output in outputs],
@@ -84,7 +89,7 @@ def run(
                 f"{role}. {reasons[doc.card.id]}" for role, doc in zip(ROLE_LABELS, documents)
                 if doc.card.id in reasons
             ))
-        elif not eligible:
+        elif not eligible and operation.id != "consultation":
             reason = "Прикрепите один или несколько документов." if not documents else "Нет доступных документов подходящего формата."
             output.unavailable("no_documents", reason)
         else:
@@ -105,8 +110,13 @@ def run(
                             extracted[document.card.id] = extract(document, cancel)
                     texts = [extracted[document.card.id] for document in eligible]
                     if not cancel.is_set():
-                        if operation.id == "search":
-                            search(context, texts, output)
+                        if operation.id in ("search", "consultation"):
+                            if texts or operation.id == "search":
+                                search(context, texts, output)
+                            elif documents:
+                                output.unavailable("no_documents", "Нет доступных файлов для консультации.")
+                            else:
+                                output.summary = "Задайте публичный вопрос с интернет-поиском или прикрепите файл."
                         else:
                             summary(context, operation, texts, output)
                     else:
@@ -126,6 +136,12 @@ def run(
                     needs_review(output, reason)
                 else:
                     output.unavailable("document_changed", reason)
+        if operation.id == "consultation" and not cancel.is_set():
+            web_consultation(context, output)
+            if output.web_status == "cited" and not documents:
+                output.summary = "Найдены интернет-источники."
+            elif not documents and output.web_status in ("unavailable", "no_sources"):
+                output.state = "unavailable"
         if output.ai is None:
             output.ai = AIUse(operation=operation.id, state=(
                 "cancelled" if output.state == "cancelled" else "unavailable"
