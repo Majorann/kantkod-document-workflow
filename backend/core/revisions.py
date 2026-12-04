@@ -22,12 +22,23 @@ class RevisionComparison(BaseModel):
     changes: list[RevisionChange]
 
 
+class RevisionCoverageError(ValueError):
+    def __init__(self, message: str, missing_pages: list[int]):
+        super().__init__(message)
+        self.missing_pages = missing_pages
+
+
 def revision_lines(document: Document) -> list[RevisionLine]:
     if not document.ocr:
         raise ValueError(f"Нет OCR для документа «{document.entry.title}».")
     pages = sorted(document.ocr.pages, key=lambda page: page.number)
-    if [page.number for page in pages] != list(range(1, pdf_page_count(document.path) + 1)):
-        raise ValueError(f"OCR охватывает не все страницы документа «{document.entry.title}».")
+    expected = list(range(1, pdf_page_count(document.path) + 1))
+    available = [page.number for page in pages]
+    if available != expected:
+        raise RevisionCoverageError(
+            f"OCR охватывает не все страницы документа «{document.entry.title}».",
+            sorted(set(expected) - set(available)),
+        )
     lines = []
     for page in pages:
         content = [part.text for part in page.fragments if part.text.strip()]
@@ -40,7 +51,10 @@ def revision_lines(document: Document) -> list[RevisionLine]:
 
 
 def compare_revisions(old: Document, new: Document) -> RevisionComparison:
-    before, after = revision_lines(old), revision_lines(new)
+    return compare_revision_lines(revision_lines(old), revision_lines(new))
+
+
+def compare_revision_lines(before: list[RevisionLine], after: list[RevisionLine]) -> RevisionComparison:
     matching = SequenceMatcher(
         None, [" ".join(line.text.split()) for line in before], [" ".join(line.text.split()) for line in after],
     )

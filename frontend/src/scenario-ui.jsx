@@ -102,6 +102,9 @@ const findingLabels = {
   package_document_not_attached: "Документ не приложен",
 };
 const tablePlugins = [remarkGfm];
+const sourceLinks = {
+  a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>,
+};
 const phases = {
   queued: "Ожидает запуска", local: "Обрабатываю документы", extracting: "Извлекаю текст",
   blocks: "Проверяю блоки", cross_check: "Сверяю между блоками", done: "Готово",
@@ -158,7 +161,12 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
           )}
           {run?.state === "cancelled" && <p role="status">Запуск отменён.</p>}
           {run?.state === "failed" && <p role="status">Запуск прерван.</p>}
-          {result && (
+          {result && turn.scenario === "change_impact" && !pending && result.markdown && (
+            <div className="scenario-impact-message">
+              <ReactMarkdown components={sourceLinks} skipHtml>{result.markdown}</ReactMarkdown>
+            </div>
+          )}
+          {result && turn.scenario !== "change_impact" && (
             <>
               {result.ai.some(({ state }) => state === "completed" || state === "partial") && (
                 <small className="scenario-ai-label">С участием DeepSeek</small>

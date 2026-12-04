@@ -352,6 +352,103 @@ class ScenarioApiTest(unittest.TestCase):
         self.assertEqual(response.status_code, 204)
         self.json("POST", "/runs", 404, json=args)
 
+    def impact_inputs(self, instruction, *, pages=1, old=None, new=None):
+        duty = "Отдел готовит ответ на первичное обращение в течение {} календарных дней со дня регистрации обращения."
+        self.pdf("v-second", [[old or f"3. {duty.format(30)}"]])
+        self.pdf("v-first", [[new or f"9. {duty.format(15)}"]])
+        self.pdf("guide", [instruction], total_pages=pages)
+        return {
+            "scenario_id": "change_impact",
+            "document_ids": ["guide", "v-first", "v-second"],
+            "change_impact": {"old_revision_id": "v-second", "new_revision_id": "v-first", "instruction_id": "guide"},
+        }
+
+    def test_change_impact_old_deadline_has_three_versioned_sources(self):
+        rule = "7. Отдел готовит ответ на первичное обращение в течение 30 календарных дней со дня регистрации обращения."
+        payload = self.impact_inputs([rule])
+        other = self.upload("Проект.docx", word("Постороннее прикрепление."))
+        payload["document_ids"].append(other["id"])
+        originals = {doc: (self.root / f"{doc}.pdf").read_bytes() for doc in payload["change_impact"].values()}
+        result = self.result(**payload)
+        finding, = result["findings"]
+        self.assertEqual(finding["code"], "change_impact_outdated_deadline")
+        self.assertEqual(result["operations"][0]["state"], "completed")
+        self.assertIn("Сверьте п. 7 инструкции", finding["title"])
+        self.assertIn("с 30 до 15 календарных дней", finding["title"])
+        self.assertEqual(result["ai"][0]["requests_attempted"], 0)
+        self.assertEqual(result["document_ids"], ["v-second", "v-first", "guide"])
+        self.assertEqual(finding["source_ids"], [item["id"] for item in result["sources"]])
+        self.assertEqual([source["document_id"] for source in result["sources"]], result["document_ids"])
+        for source in result["sources"]:
+            self.assertIn(source["original_url"], result["markdown"])
+            self.assertTrue(source["original_url"].endswith("#page=1"))
+            self.assertIn(f"{source['document_id']}-1-1", source["location"]["fragment_ids"])
+            url = source["original_url"].split("#")[0]
+            self.assertEqual(self.client.get(url).content, originals[source["document_id"]])
+        self.assertEqual(result["sources"][2]["quote"], rule)
+        self.assertEqual(result["markdown"].count("Сверьте"), 1)
+
+    def test_change_impact_agreement_ignores_deadline_for_another_procedure(self):
+        result = self.result(**self.impact_inputs([
+            "7. Отдел готовит ответ на повторное обращение в течение 30 календарных дней со дня регистрации обращения.",
+            "8. Отдел готовит ответ на первичное обращение в течение",
+            "15 календарных дней с даты регистрации первичного обращения.",
+        ]))
+        finding, = result["findings"]
+        self.assertEqual(finding["code"], "change_impact_aligned")
+        self.assertEqual(finding["title"], "Срок согласован")
+        self.assertIn("п. 8", finding["detail"])
+        self.assertEqual(result["sources"][2]["location"]["fragment_ids"], ["guide-1-2", "guide-1-3"])
+        self.assertNotIn("повторное", result["markdown"])
+
+    def test_change_impact_incomplete_instruction_ocr_requires_review(self):
+        result = self.result(**self.impact_inputs([
+            "7. Отдел готовит ответ на первичное обращение в течение 15 календарных дней со дня регистрации обращения.",
+        ], pages=2))
+        finding, = result["findings"]
+        self.assertEqual(finding["status"], "needs_review")
+        self.assertIn("Инструкция", finding["detail"])
+        self.assertIn("не все страницы", finding["detail"])
+        self.assertIn("страницах 2", finding["detail"])
+        self.assertNotIn("Срок согласован", result["markdown"])
+
+    def test_change_impact_ambiguity_or_different_terms_require_review(self):
+        requirement = "Отдел готовит ответ на первичное обращение в течение 15 календарных дней со дня регистрации обращения"
+        variants = [
+            ([f"7. {requirement}.", f"8. {requirement}."], "несколько подходящих пунктов"),
+            ([f"7. {requirement}. Правило применяется только в электронном виде."], "условия применения"),
+            (["При подаче через портал действуют следующие правила:", f"7. {requirement}."], "условия применения"),
+            ([f"7. {requirement.replace('регистрации', 'поступления')}."], "отсчёт от регистрации"),
+            ([f"7. {requirement.replace('Отдел', 'Специалист')}."], "другой исполнитель"),
+            ([f"7. {requirement.replace('календарных', 'рабочих')}."], "разный вид дней"),
+            ([f"7. {requirement.replace('15', '20')}."], "третий срок"),
+        ]
+        for clauses, reason in variants:
+            with self.subTest(reason=reason):
+                self.entries.clear()
+                result = self.result(**self.impact_inputs(clauses))
+                finding, = result["findings"]
+                self.assertEqual(finding["status"], "needs_review")
+                self.assertIn(reason, finding["detail"])
+                self.assertNotIn("Срок согласован", result["markdown"])
+
+    def test_change_impact_does_not_infer_change_from_renumbering(self):
+        rule = "Отдел готовит ответ на первичное обращение в течение 30 календарных дней со дня регистрации обращения."
+        result = self.result(**self.impact_inputs(["1. Текст инструкции."], new=f"10. {rule}"))
+        finding, = result["findings"]
+        self.assertEqual(finding["code"], "change_impact_unchanged")
+        self.assertEqual([source["document_id"] for source in result["sources"]], ["v-second", "v-first"])
+
+    def test_change_impact_requires_explicit_distinct_attachment_roles(self):
+        payload = self.impact_inputs(["1. Текст инструкции."])
+        roles = payload.pop("change_impact")
+        self.json("POST", "/runs", 422, json=payload)
+        for invalid in ({**roles, "instruction_id": roles["new_revision_id"]}, {**roles, "instruction_id": "other"}):
+            self.json("POST", "/runs", 422, json={**payload, "change_impact": invalid})
+        other = self.upload("Инструкция.docx", word("Текст."))
+        payload["document_ids"].append(other["id"])
+        self.json("POST", "/runs", 422, json={**payload, "change_impact": {**roles, "instruction_id": other["id"]}})
+
     def test_package_relationships_and_spelling_coverage(self):
         example = test_package_report.PackageReportAmendmentsTest()
         self.pdf("act703", [example.amendment()])

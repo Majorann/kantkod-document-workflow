@@ -24,6 +24,7 @@ SPECS = {
     "search": ("Найти ответ с источниками", "Поиск по тексту прикреплённых документов.", "search", "blue"),
     "summary": ("Краткая сводка", "Извлечение положений, сроков, обязательств и решений.", "summary", "teal"),
     "package": ("Проверка комплекта", "Связи, реквизиты, приложения и расхождения сроков.", "package", "green"),
+    "change_impact": ("Что затронуло изменение?", "Проверьте, остался ли прежний срок в связанной инструкции.", "summary", "teal"),
     "spelling": ("Орфография", "Локальный словарь и проверка исходного текстового слоя.", "spellcheck", "amber"),
     "full_ai": ("Полная ИИ-проверка", "Последовательная и межблочная проверка доступного текста одного PDF.", "scan", "violet"),
 }
@@ -44,7 +45,8 @@ def operation_catalog() -> dict[str, OperationInfo]:
         optional = key in ("search", "summary")
         available = not full or deepseek.live_available()
         rows[key] = OperationInfo(
-            id=key, title=draft.title, formats=draft.formats, max_documents=1 if full else MAX_DOCUMENTS,
+            id=key, title=draft.title, formats=draft.formats, min_documents=3 if key == "change_impact" else 1,
+            max_documents=3 if key == "change_impact" else 1 if full else MAX_DOCUMENTS,
             ai="required" if full else "optional" if optional else "none",
             permissions=(["allow_model", "version_specific_full_text"] if full else
                          ["allow_model", "approved_excerpts"] if optional else []),
@@ -57,11 +59,13 @@ def catalog() -> Catalog:
     rows = operation_catalog()
     return Catalog(
         builtins=[CatalogScenario(
-            id=key, draft=draft, operations=[rows[key]], max_documents=rows[key].max_documents,
+            id=key, draft=draft, operations=[rows[key]],
+            min_documents=rows[key].min_documents, max_documents=rows[key].max_documents,
             ai=rows[key].ai, permissions=rows[key].permissions, available=rows[key].available,
             unavailable_reasons=[rows[key].unavailable_reason] if rows[key].unavailable_reason else [],
         ) for key, draft in BUILTINS.items()],
-        operations=list(rows.values()), icons=list(get_args(Icon)), colors=list(get_args(Color)),
+        operations=[item for key, item in rows.items() if key != "change_impact"],
+        icons=list(get_args(Icon)), colors=list(get_args(Color)),
         categories=CATEGORIES, topics=TOPICS, wizard="available" if deepseek.live_available() else "unavailable",
         wizard_unavailable_reason=None if deepseek.live_available() else MODEL_REASON,
     )

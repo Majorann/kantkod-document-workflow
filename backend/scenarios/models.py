@@ -12,7 +12,7 @@ class StrictModel(BaseModel):
 DocumentId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]+$", max_length=128)]
 Version = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 Format = Literal["pdf", "docx", "xlsx"]
-OperationId = Literal["search", "summary", "package", "spelling", "full_ai"]
+OperationId = Literal["search", "summary", "package", "change_impact", "spelling", "full_ai"]
 Color = Literal["blue", "teal", "green", "amber", "violet", "slate"]
 Icon = Literal["search", "summary", "package", "spellcheck", "scan", "settings", "wand"]
 FullCategory = Literal[
@@ -57,7 +57,16 @@ class ScenarioDraft(StrictModel):
         return self
 
 
-class SavedScenario(ScenarioDraft):
+class CustomScenarioDraft(ScenarioDraft):
+    @field_validator("operations")
+    @classmethod
+    def builtin_only(cls, operations: list[Operation]) -> list[Operation]:
+        if any(operation.id == "change_impact" for operation in operations):
+            raise ValueError("«Что затронуло изменение?» доступен как отдельный встроенный сценарий.")
+        return operations
+
+
+class SavedScenario(CustomScenarioDraft):
     id: str
     created_at: datetime
     updated_at: datetime
@@ -117,6 +126,15 @@ class Permissions(StrictModel):
     excerpt_ids: list[Version] = Field(default_factory=list, max_length=8)
 
 
+class ChangeImpactRoles(StrictModel):
+    old_revision_id: DocumentId
+    new_revision_id: DocumentId
+    instruction_id: DocumentId
+
+    def ordered_ids(self) -> tuple[str, str, str]:
+        return self.old_revision_id, self.new_revision_id, self.instruction_id
+
+
 class RunRequest(StrictModel):
     document_ids: list[DocumentId] = Field(default_factory=list, max_length=20)
     mention_ids: list[DocumentId] = Field(default_factory=list, max_length=20)
@@ -125,6 +143,7 @@ class RunRequest(StrictModel):
     scenario_id: DocumentId | None = None
     parameters: list[Operation] = Field(default_factory=list, max_length=5)
     permissions: Permissions = Field(default_factory=Permissions)
+    change_impact: ChangeImpactRoles | None = None
 
 
 class Attachment(StrictModel):

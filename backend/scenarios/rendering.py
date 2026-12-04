@@ -2,6 +2,7 @@ import re
 from collections import defaultdict
 
 from .catalog import CATEGORIES, TOPICS
+from .change_impact import ROLE_LABELS
 from .models import AttachMissing, Result, Source
 
 STATUS = {
@@ -47,7 +48,28 @@ def location(source: Source):
     return f"{loc.sheet}!{loc.cell}"
 
 
+def source_lines(sources: list[Source], labels=None) -> list[str]:
+    lines = []
+    for index, source in enumerate(sources, 1):
+        prefix = f"{labels[source.document_id]} · " if labels else ""
+        label = f"{safe(prefix + source.title)} · {safe(location(source))}"
+        # Document text never becomes a link target. URLs are generated on the server.
+        lines.append(f"{index}. [{label}]({source.original_url}) — {safe(source.quote)}")
+    return lines
+
+
 def markdown(result: Result) -> str:
+    if result.scenario_id == "change_impact" and result.findings:
+        finding = result.findings[0]
+        lines = [safe(finding.title)]
+        if finding.detail:
+            lines.extend(["", safe(finding.detail)])
+        if result.sources:
+            labels = dict(zip(result.document_ids, ROLE_LABELS))
+            lines.extend(["", "### Источники", "", *source_lines(result.sources, labels)])
+        lines.extend(safe(issue.message) for issue in (*result.limitations, *result.errors))
+        return "\n".join(lines)
+
     lines = ["## Итог", safe(result.summary)]
     lines.extend(f"- {safe(item.summary)}" for item in result.operations)
     tasks = [action.label for action in result.actions if isinstance(action, AttachMissing)]
@@ -110,8 +132,5 @@ def markdown(result: Result) -> str:
                         lines.append(f"- {safe(doc.document_id)} · {safe(' '.join(details))}")
     if source_map:
         lines.extend(["", "## Источники"])
-        for index, source in enumerate(result.sources, 1):
-            # URLs are generated on the server. Document text and model content never become a link target.
-            label = f"{safe(source.title)} · {safe(location(source))}"
-            lines.append(f"{index}. [{label}]({source.original_url}) — {safe(source.quote)}")
+        lines.extend(source_lines(result.sources))
     return "\n\n".join(lines[:2]) + ("\n" + "\n".join(lines[2:]) if len(lines) > 2 else "")

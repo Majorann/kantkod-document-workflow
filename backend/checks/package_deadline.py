@@ -22,7 +22,7 @@ REGISTRATION = (
     r"(?:со\s+дня|с\s+даты)\s+регистрации"
     r"(?:\s+(?:(?:первичного|такого)\s+)?обращения)?"
 )
-NUMBERING = r"(?:\d+(?:\.\d+)*[.)]?\s+)?"
+NUMBERING = r"(?:(?P<point>\d+(?:\.\d+)*)[.)]?\s+)?"
 CLAUSE_BREAK = re.compile(r"(?<=[.!?])\s+|(?:\n[ \t]*){2,}|\n(?=[ \t]*\d+(?:\.\d+)*[.)][ \t]+)")
 PREPARATION_CUE = re.compile(r"\b(?:готовит|подготавливает|подготовить|подготовк[ауие])\s+ответ\w*\b", re.I)
 PRIMARY_CUE = re.compile(r"\bпервичн\w*\s+обращени\w*\b", re.I)
@@ -168,19 +168,23 @@ def read_deadline(document: Document, role: Role, *, page_count: int | None = No
         pages = ", ".join(str(page) for page in sorted({candidate.page for candidate in candidates}))
         return DeadlineReading(None, candidates[:2], f"найдено несколько подходящих пунктов на страницах {pages}.")
 
-    match = DEADLINE.fullmatch(" ".join(candidates[0].quote.split()))
-    if match is None or bool(match["anchor_before"]) == bool(match["anchor_after"]):
+    deadline, _ = parse_deadline(candidates[0].quote)
+    if deadline is None:
         return DeadlineReading(
             None, candidates, "не удалось однозначно прочитать исполнителя, срок или начало отсчёта.",
         )
-    return DeadlineReading(
-        Deadline(
-            actor=match["actor"].casefold().replace("ё", "е"),
-            days=int(match["days"]),
-            unit="calendar" if match["unit"].casefold().startswith("календарн") else "working",
-        ),
-        candidates,
-    )
+    return DeadlineReading(deadline, candidates)
+
+
+def parse_deadline(quote: str) -> tuple[Deadline | None, str | None]:
+    match = DEADLINE.fullmatch(" ".join(quote.split()))
+    if match is None or bool(match["anchor_before"]) == bool(match["anchor_after"]):
+        return None, None
+    return Deadline(
+        actor=match["actor"].casefold().replace("ё", "е"),
+        days=int(match["days"]),
+        unit="calendar" if match["unit"].casefold().startswith("календарн") else "working",
+    ), match["point"]
 
 
 def compare_package_deadlines(draft: Document, instruction: Document, check: PackageCheck) -> PackageCheck:

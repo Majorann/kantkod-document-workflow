@@ -6,6 +6,11 @@ import "./scenario-workspace.css";
 const api = "/api/v1/scenarios";
 const maxAttachments = 20;
 const defaultTitle = "Найти ответ с источниками";
+const impactRoles = [
+  ["old_revision_id", "Старая редакция"],
+  ["new_revision_id", "Новая редакция"],
+  ["instruction_id", "Связанная инструкция"],
+];
 const fileLabel = ({ title, format }) => title.toLowerCase().endsWith(`.${format}`) ? title : `${title}.${format}`;
 function attachmentLabel(doc, documents) {
   const name = fileLabel(doc);
@@ -36,6 +41,7 @@ const queryHints = {
   search: ["Спросите по прикреплённым документам…", ""],
   summary: ["О чём документ? Выдели сроки и ответственных…", "Оставьте поле пустым для общего обзора. Текст запроса задаёт акцент, например «Что меняется?»."],
   package: ["Проверка комплекта может идти без вопроса", "Проверка запускается по локальным правилам."],
+  change_impact: ["", "Выберите три PDF. Сценарий проверяет срок ответа на первичное обращение."],
   spelling: ["Орфографию можно проверить без вопроса", "Проверка запускается по локальному словарю."],
   full_ai: ["На что обратить особое внимание?", "Без запроса проверяются все категории сценария."],
 };
@@ -44,7 +50,7 @@ const tasksPrompt = "Таблица поручений. Собери явно у
 
 function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, editor, busy, adding, canSubmit,
   library, attachFiles, attachLibrary, remove, toggleMention, onSubmit, fullPdf, consent, setConsent, notice,
-  scenario, onClearScenario, hints, ocr, retryOcr, summaryFormat, setSummaryFormat }) {
+  scenario, onClearScenario, hints, ocr, retryOcr, summaryFormat, setSummaryFormat, impact, setImpact }) {
   const [bookQuery, setBookQuery] = useState("");
   const [mentionFilter, setMentionFilter] = useState("");
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -100,7 +106,7 @@ function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, 
   }
 
   return (
-    <form className="scenario-composer" onSubmit={(event) => {
+    <form className={impact ? "scenario-composer scenario-impact-composer" : "scenario-composer"} onSubmit={(event) => {
       event.preventDefault();
       if (canSubmit) onSubmit();
     }} onDragOver={(event) => {
@@ -150,6 +156,25 @@ function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, 
           </label>
           {summaryFormat === "tasks" && <p>{tasksPrompt}</p>}
         </div>}
+        {impact && <div className="scenario-summary-format scenario-impact-roles">
+          {impactRoles.map(([key, label]) => (
+            <label key={key}>{label}
+              <select value={impact[key] ?? ""} disabled={busy || adding}
+                onChange={(event) => {
+                  const id = event.target.value;
+                  setImpact((current) => ({ ...current, [key]: id }));
+                }}>
+                <option value="">Выберите PDF</option>
+                {documents.filter(({ format }) => format === "pdf").map((doc) => (
+                  <option key={doc.id} value={doc.id}
+                    disabled={impactRoles.some(([role]) => role !== key && impact[role] === doc.id)}>
+                    {attachmentLabel(doc, documents)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
+        </div>}
         {fullPdf && (
           <label className="scenario-consent">
             <input type="checkbox" checked={consent?.id === fullPdf.id && consent.version === fullPdf.version}
@@ -158,11 +183,11 @@ function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, 
           </label>
         )}
         <div className="scenario-inputrow">
-          <textarea ref={editor} rows={1} maxLength={4000} value={draft} aria-label="Вопрос или запрос"
+          {!impact && <textarea ref={editor} rows={1} maxLength={4000} value={draft} aria-label="Вопрос или запрос"
             placeholder={documents.length || scenario ? hints[0] : "Прикрепите файл и задайте вопрос…"}
             onChange={updateDraft} onKeyDown={handleKey} aria-autocomplete="list"
             aria-controls={menu === "mention" ? "scenario-mentions" : undefined}
-            aria-activedescendant={menu === "mention" && options[mentionIndex] ? `scenario-option-${mentionIndex}` : undefined} />
+            aria-activedescendant={menu === "mention" && options[mentionIndex] ? `scenario-option-${mentionIndex}` : undefined} />}
           <div className="scenario-input-actions">
             <input type="file" ref={fileInput} hidden accept=".pdf,.docx,.xlsx" multiple aria-label="Загрузить PDF, DOCX или XLSX"
               onChange={(event) => {
@@ -174,16 +199,22 @@ function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, 
               title="Прикрепить файл" aria-expanded={menu === "attach"} onClick={() => setMenu(menu === "attach" ? null : "attach")}>
               <ScenarioIcon name="plus" />
             </button>
-            <button type="button" className="scenario-icon-button" disabled={!documents.length || busy}
+            {!impact && <button type="button" className="scenario-icon-button" disabled={!documents.length || busy}
               aria-label="Упомянуть документ" title="Упомянуть документ" aria-expanded={menu === "mention"} onClick={() => {
                 activeMention.current = null;
                 setMentionFilter("");
                 setMentionIndex(0);
                 setMenu(menu === "mention" ? null : "mention");
                 editor.current?.focus();
-              }}><ScenarioIcon name="at" /></button>
-            <button type="submit" className="scenario-icon-button scenario-send" disabled={!canSubmit} aria-label="Отправить"
-              title="Отправить"><ScenarioIcon name="send" /></button>
+              }}><ScenarioIcon name="at" /></button>}
+            {impact ? (
+              <button type="submit" className="scenario-send scenario-impact-submit" disabled={!canSubmit}>
+                Проверить изменение
+              </button>
+            ) : (
+              <button type="submit" className="scenario-icon-button scenario-send" disabled={!canSubmit}
+                aria-label="Отправить" title="Отправить"><ScenarioIcon name="send" /></button>
+            )}
           </div>
         </div>
         {hints[1] && <small className="scenario-query-hint">{hints[1]}</small>}
@@ -234,6 +265,7 @@ export function ScenarioWorkspace({ active, library, recognition }) {
   const [draft, setDraft] = useState("");
   const [selected, setSelected] = useState("search");
   const [summaryFormat, setSummaryFormat] = useState("paragraph");
+  const [impact, setImpact] = useState({});
   const [explicitScenario, setExplicitScenario] = useState(false);
   const [consent, setConsent] = useState(null);
   const [turns, setTurns] = useState([]);
@@ -254,15 +286,20 @@ export function ScenarioWorkspace({ active, library, recognition }) {
   const configuration = catalog.data?.builtins.find((item) => item.id === selected)?.draft
     ?? custom.data?.find((item) => item.id === selected);
   const hasFullReview = configuration?.operations.some(({ id }) => id === "full_ai");
+  const isImpact = selected === "change_impact";
+  const impactIds = impactRoles.map(([key]) => impact[key]);
+  const impactReady = new Set(impactIds).size === impactRoles.length
+    && impactIds.every((id) => documents.some((doc) => doc.id === id && doc.format === "pdf"));
   const cards = new Map((library.data ?? []).map((card) => [card.id, card]));
-  const scopedOcr = localScope(documents, mentionIds).some((doc) => ocrState(doc, cards, recognition)?.waiting);
+  const scopedOcr = (isImpact ? documents.filter(({ id }) => impactIds.includes(id)) : localScope(documents, mentionIds))
+    .some((doc) => ocrState(doc, cards, recognition)?.waiting);
   const ocrBlocksRun = scopedOcr && selected !== "spelling";
   const pdfIds = documents.filter(({ format }) => format === "pdf").map(({ id }) => id).join(",");
   const ocrRevision = recognition.status?.revision;
   const fullPdf = hasFullReview && !scopedOcr ? selectedPdf(documents, mentionIds) : null;
   const consentCurrent = fullPdf && consent?.id === fullPdf.id && consent.version === fullPdf.version;
   const canSubmit = !busy && !adding && !ocrBlocksRun && documents.length > 0 && (selected !== "search" || !!draft.trim())
-    && (selected !== "full_ai" || !!consentCurrent);
+    && (selected !== "full_ai" || !!consentCurrent) && (!isImpact || impactReady);
 
   useEffect(() => {
     if (!pdfIds || ocrRevision == null) return;
@@ -378,8 +415,10 @@ export function ScenarioWorkspace({ active, library, recognition }) {
     if (inFlight.current || pending || attaching.current) return;
     const ids = settings.documents.map(({ id }) => id);
     if (!ids.length) return;
-    if (settings.scenario !== "spelling" &&
-      localScope(settings.documents, settings.mentionIds).some((doc) => ocrState(doc, cards, recognition)?.waiting)) {
+    const scope = (docs) => settings.impact
+      ? impactRoles.map(([key]) => docs.find(({ id }) => id === settings.impact[key])).filter(Boolean)
+      : localScope(docs, settings.mentionIds);
+    if (settings.scenario !== "spelling" && scope(settings.documents).some((doc) => ocrState(doc, cards, recognition)?.waiting)) {
       setNotice("Распознаю PDF. Запрос можно отправить после распознавания.");
       return;
     }
@@ -404,17 +443,21 @@ export function ScenarioWorkspace({ active, library, recognition }) {
         setNotice("Подтвердите передачу текста текущей версии PDF.");
         return;
       }
-      const scoped = localScope(fresh, settings.mentionIds);
-      const labels = scoped.map((doc) => (settings.mentionIds.length ? "@" : "") + attachmentLabel(doc, fresh));
+      const scoped = scope(fresh);
+      const labels = scoped.map((doc, index) => {
+        const prefix = settings.impact ? `${impactRoles[index][1]}: ` : settings.mentionIds.length ? "@" : "";
+        return prefix + attachmentLabel(doc, fresh);
+      });
       const { question, scenario, mentionIds, title, icon, summaryFormat } = settings;
       setTurns((current) => [...current, { question, scenario, mentionIds, title, icon, summaryFormat,
-        documents: fresh, id, labels }]);
+        documents: fresh, id, labels, impact: settings.impact }]);
       added = true;
       setDraft("");
       const run = await sendJson(`${api}/runs`, "POST", {
         scenario_id: scenario, query: summaryFormat === "tasks" ? `${tasksPrompt} ${question}`.trim() : question,
         document_ids: ids,
         mention_ids: settings.mentionIds,
+        ...(settings.impact && { change_impact: settings.impact }),
         versions: Object.fromEntries(scoped.filter((doc) => doc.version).map((doc) => [doc.id, doc.version])),
         permissions: {
           allow_model: !!fullText || !!settings.excerptIds?.length,
@@ -437,6 +480,7 @@ export function ScenarioWorkspace({ active, library, recognition }) {
     setMentionIds(turn.mentionIds);
     setSelected(nextScenario);
     setSummaryFormat(nextScenario === "summary" ? turn.summaryFormat ?? "paragraph" : "paragraph");
+    setImpact(nextScenario === "change_impact" ? turn.impact : {});
     setExplicitScenario(nextScenario !== "search");
     setConsent(null);
     setDraft("");
@@ -486,10 +530,11 @@ export function ScenarioWorkspace({ active, library, recognition }) {
             </div>
           ))}
         </div>
-        <ScopeComposer documents={documents} mentionIds={mentionIds} draft={draft} setDraft={setDraft} editor={editor}
+        <ScopeComposer documents={documents} mentionIds={isImpact ? [] : mentionIds} draft={draft} setDraft={setDraft} editor={editor}
           library={library} attachFiles={attachFiles} attachLibrary={attachLibrary} menu={menu} setMenu={setMenu}
           busy={busy} adding={adding} fullPdf={fullPdf} consent={consent} setConsent={setConsent} canSubmit={canSubmit}
           summaryFormat={selected === "summary" ? summaryFormat : null} setSummaryFormat={setSummaryFormat}
+          impact={isImpact ? impact : null} setImpact={setImpact}
           notice={notice || (selected === "full_ai" && !scopedOcr && !fullPdf ? "Для полной проверки выберите один PDF." : "")}
           scenario={explicitScenario ? configuration : null} onClearScenario={() => {
             setSelected("search");
@@ -501,7 +546,8 @@ export function ScenarioWorkspace({ active, library, recognition }) {
           hints={queryHints[selected] ?? ["Запрос или уточнение…", "Запрос уточняет задачу выбранного сценария."]}
           ocr={documents.flatMap((doc) => {
             const state = ocrState(doc, cards, recognition);
-            return state ? [{ ...state, id: doc.id, title: attachmentLabel(doc, documents) }] : [];
+            if (!state || (isImpact && (!impactIds.includes(doc.id) || !(state.waiting || state.retry)))) return [];
+            return [{ ...state, id: doc.id, title: attachmentLabel(doc, documents) }];
           })}
           retryOcr={recognition.start}
           toggleMention={(id) => {
@@ -511,10 +557,12 @@ export function ScenarioWorkspace({ active, library, recognition }) {
             ocrStarted.current.delete(id);
             setDocuments((current) => current.filter((doc) => doc.id !== id));
             setMentionIds((current) => current.filter((key) => key !== id));
+            setImpact((current) => Object.fromEntries(Object.entries(current).filter(([, value]) => value !== id)));
             setConsent(null);
           }}
           onSubmit={() => launch({
-            documents, mentionIds, scenario: selected, question: draft.trim(),
+            documents, mentionIds: isImpact ? [] : mentionIds, scenario: selected, question: isImpact ? "" : draft.trim(),
+            impact: isImpact ? impact : null,
             summaryFormat: selected === "summary" ? summaryFormat : null,
             consent: hasFullReview ? consent : null, title: configuration?.title ?? defaultTitle, icon: configuration?.icon,
           })} />

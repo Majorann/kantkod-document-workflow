@@ -17,8 +17,8 @@ from .documents import Selected, office_directory, office_paths, select
 from .handlers import MODEL_ERRORS
 from .jobs import Jobs
 from .models import (
-    Attachment, Catalog, DocumentId, ExecutionContext, Run, RunRequest, SavedScenario,
-    ScenarioDraft, StrictModel, Version, WizardRequest, WizardResult,
+    Attachment, Catalog, CustomScenarioDraft, DocumentId, ExecutionContext, Run, RunRequest, SavedScenario,
+    StrictModel, Version, WizardRequest, WizardResult,
 )
 from .office import MAX_FILE_BYTES, OfficeError, read_office
 
@@ -146,7 +146,17 @@ def create_router(upload_pdf):
     def start(request: RunRequest, response: Response) -> Run:
         attached, mentioned, query = scope(request)
         draft, operations = scenario_for(request)
-        documents = resolve(attached, mentioned or attached)
+        impact = request.scenario_id == "change_impact"
+        if impact != (request.change_impact is not None):
+            raise HTTPException(422, "Выбор ролей доступен и обязателен для сценария «Что затронуло изменение?».")
+        selected = mentioned or attached
+        if request.change_impact:
+            selected = request.change_impact.ordered_ids()
+            if len(set(selected)) != 3 or set(selected) - set(attached) or mentioned:
+                raise HTTPException(422, "Выберите три разных прикреплённых PDF по ролям без упоминаний.")
+        documents = resolve(attached, selected)
+        if impact and any(doc.card.format != "pdf" for doc in documents):
+            raise HTTPException(422, "Старая редакция, новая редакция и инструкция должны быть PDF.")
         versions = {doc.card.id: doc.card.version for doc in documents}
         if any(versions[key] != request.versions[key] for key in versions.keys() & request.versions.keys()):
             raise HTTPException(409, "Версия одного из выбранных документов изменилась. Обновите прикрепления.")
@@ -181,7 +191,7 @@ def create_router(upload_pdf):
         return store_or_error(storage.list_saved)
 
     @api.post("/custom", status_code=201)
-    def create_custom(request: ScenarioDraft) -> SavedScenario:
+    def create_custom(request: CustomScenarioDraft) -> SavedScenario:
         return store_or_error(storage.save, request)
 
     @api.get("/custom/{scenario_id}")
@@ -192,7 +202,7 @@ def create_router(upload_pdf):
         return record
 
     @api.put("/custom/{scenario_id}")
-    def update_custom(scenario_id: DocumentId, request: ScenarioDraft) -> SavedScenario:
+    def update_custom(scenario_id: DocumentId, request: CustomScenarioDraft) -> SavedScenario:
         return store_or_error(storage.save, request, scenario_id)
 
     @api.delete("/custom/{scenario_id}", status_code=204)
@@ -206,7 +216,7 @@ def create_router(upload_pdf):
         if not request.allow_model or not deepseek.live_available():
             reason = MODEL_REASON if request.allow_model else "Разрешите передачу описания работы в DeepSeek."
             return WizardResult(state="unavailable", reason=reason)
-        available = {key: item for key, item in operation_catalog().items() if item.available}
+        available = {key: item for key, item in operation_catalog().items() if item.available and key != "change_impact"}
         items = [item.model_dump(mode="json") for item in available.values()]
         for item in items:
             if item["id"] == "full_ai":
@@ -227,7 +237,7 @@ def create_router(upload_pdf):
         except MODEL_ERRORS:
             return WizardResult(state="unavailable", reason="DeepSeek не сформировал черновик.")
         try:
-            draft = ScenarioDraft.model_validate(response.data)
+            draft = CustomScenarioDraft.model_validate(response.data)
             if response.mock or any(op.id not in available for op in draft.operations):
                 raise ValueError()
         except ValueError:

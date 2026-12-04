@@ -137,6 +137,21 @@ button.scenario-upload-option { background: #e8f3ee; color: var(--dialog-accent)
   background: white; color: var(--dialog-text); font: inherit;
 }
 .scenario-summary-format p, .scenario-pair-review p { margin: 0; overflow-wrap: anywhere; }
+.scenario-impact-roles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.scenario-impact-roles label { display: grid; min-width: 0; gap: .25rem; }
+.scenario-impact-roles select { min-width: 0; width: 100%; }
+button.scenario-impact-submit { padding: .38rem .72rem; border: 0; border-radius: .38rem; font-size: .85rem; cursor: pointer; }
+button.scenario-impact-submit:disabled { opacity: .42; cursor: default; }
+.scenario-impact-message { overflow-wrap: anywhere; }
+.scenario-impact-message p + p { margin-top: .35rem; }
+.scenario-impact-message h3 { margin: .85rem 0 .45rem; font-size: .9rem; }
+.scenario-impact-message ol { margin: 0; padding-inline-start: 1.4rem; }
+.scenario-impact-message li + li { margin-top: .35rem; }
+@media (max-width: 760px) {
+  .scenario-impact-composer { position: relative; }
+  .scenario-impact-roles { grid-template-columns: minmax(0, 1fr); }
+  .scenario-impact-roles label { grid-template-columns: minmax(8rem, .8fr) minmax(0, 1fr); }
+}
 .scenario-pair-review { padding: .55rem .65rem; border: 1px solid var(--dialog-line); border-radius: .45rem; }
 .scenario-pair-review button {
   justify-self: start; border: 0; border-radius: .35rem; padding: .3rem .6rem;

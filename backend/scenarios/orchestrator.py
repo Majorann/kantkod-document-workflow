@@ -4,6 +4,7 @@ from threading import Event
 
 from ..core.ocr import RecognitionInterrupted
 from .catalog import BUILTINS, operation_catalog
+from .change_impact import ROLE_LABELS, change_impact, needs_review
 from .documents import Selected, extract
 from .full_analysis import run_full
 from .handlers import package, search, spelling, summary
@@ -77,6 +78,12 @@ def run(
             output.add("not_checked", output.summary, code="cancelled")
             skipped.extend(DocumentCoverage(document_id=d.card.id, format=d.card.format, state="skipped",
                                             reason="Запуск отменён.") for d in eligible)
+        elif operation.id == "change_impact" and skipped:
+            reasons = {item.document_id: item.reason for item in skipped}
+            needs_review(output, " ".join(
+                f"{role}. {reasons[doc.card.id]}" for role, doc in zip(ROLE_LABELS, documents)
+                if doc.card.id in reasons
+            ))
         elif not eligible:
             reason = "Прикрепите один или несколько документов." if not documents else "Нет доступных документов подходящего формата."
             output.unavailable("no_documents", reason)
@@ -88,6 +95,8 @@ def run(
                     run_full(context, operation, eligible, output, cancel, continue_run)
                 elif operation.id == "package":
                     package(eligible, output)
+                elif operation.id == "change_impact":
+                    change_impact(eligible, output, cancel)
                 elif operation.id == "spelling":
                     spelling(eligible, output)
                 else:
@@ -112,7 +121,11 @@ def run(
             # A local rule can open the same path more than once. Reject evidence if its input changed mid-operation.
             if operation.id != "full_ai" and any(not doc.unchanged() for doc in eligible):
                 output = Output(operation.id)
-                output.unavailable("document_changed", "Документ изменился во время операции. Обновите прикрепления.")
+                reason = "Документ изменился во время операции. Обновите прикрепления."
+                if operation.id == "change_impact":
+                    needs_review(output, reason)
+                else:
+                    output.unavailable("document_changed", reason)
         if output.ai is None:
             output.ai = AIUse(operation=operation.id, state=(
                 "cancelled" if output.state == "cancelled" else "unavailable"
