@@ -217,7 +217,7 @@ export function Sidebar({ page, threadId, library, cases, chats, allowModel, onA
         </button>
         <div className="rail-sections">
           <span className="rail-indicator" aria-hidden="true" />
-          <a className="rail-control" href={searchUrl(threadId)} aria-label="Поиск" title="Поиск"
+          <a className="rail-control" href={searchUrl()} aria-label="Поиск" title="Поиск"
             aria-current={searching ? "true" : undefined}
             onClick={() => setOpen(!window.matchMedia(narrowScreen).matches || (searching && !open))}>
             <Icon name="search" /><span className="rail-label">Поиск</span>
