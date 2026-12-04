@@ -32,6 +32,8 @@ class SpellingFinding(BaseModel):
     quote: str
     page: int
     pdf_url: str
+    source_quote: str | None = Field(default=None, exclude=True)
+    source_line: int | None = Field(default=None, exclude=True)
 
 
 class SkippedPage(BaseModel):
@@ -47,6 +49,7 @@ class FileSpelling(BaseModel):
     checked_pages: int = 0
     skipped_pages: list[SkippedPage] = Field(default_factory=list)
     findings: list[SpellingFinding] = Field(default_factory=list)
+    partial_pages: list[int] = Field(default_factory=list, exclude=True)
     error: str | None = None
 
 
@@ -74,7 +77,7 @@ def spelling_candidates(line: str):
 def page_findings(lines, number, pdf_url, suggest):
     checked = False
     findings = {}
-    for line in lines:
+    for line_number, line in enumerate(lines, 1):
         for word in spelling_candidates(line):
             checked = True
             original = word[0]
@@ -82,9 +85,11 @@ def page_findings(lines, number, pdf_url, suggest):
                 continue
             left = max(0, word.start() - 48)
             right = min(len(line), word.end() + 48)
-            quote = ("…" if left else "") + line[left:right].strip() + ("…" if right < len(line) else "")
+            source_quote = line[left:right].strip()
+            quote = ("…" if left else "") + source_quote + ("…" if right < len(line) else "")
             findings[original] = SpellingFinding(
                 original=original, suggestion=suggestion, quote=quote, page=number, pdf_url=f"{pdf_url}#page={number}",
+                source_quote=source_quote, source_line=line_number,
             )
     return checked, list(findings.values())
 
@@ -184,6 +189,8 @@ def check_file(document, pdfium, suggest):
                     continue
                 if checked:
                     result.checked_pages += 1
+                    if hidden or unreliable:
+                        result.partial_pages.append(number)
                     result.findings.extend(findings)
                 else:
                     if hidden or (not lines and number in indexed):

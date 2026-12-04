@@ -1,8 +1,9 @@
 import json
 import os
 import re
+from collections.abc import Hashable, Iterable, Sequence
 from datetime import date
-from typing import Literal, Optional
+from typing import Literal, Optional, TypeVar
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -46,6 +47,7 @@ STOP = set(
 )
 MIN_SEMANTIC_SIMILARITY = 0.82
 KEYWORD_BOOST = 0.06
+WindowValue = TypeVar("WindowValue")
 
 
 class SearchRequest(BaseModel):
@@ -136,30 +138,40 @@ def search_windows(documents: list[Document]):
             yield document, windows, tuple(texts)
 
 
-def retrieve(documents: list[Document], question: str) -> list[Excerpt]:
+def ranked_windows(
+    question: str, groups: Iterable[Sequence[tuple[Hashable, WindowValue, str]]], *, limit: int = 6,
+) -> list[WindowValue]:
+    """Rank local passages with the same lexical and optional semantic scoring for all formats."""
     terms = keywords(question)
     if not terms:
         return []
-    candidates = list(search_windows(documents))
+    candidates = [(windows, tuple(text for _, _, text in windows)) for windows in groups if windows]
     if not candidates:
         return []
-
-    similarities = similarity_scores(question, [texts for _, _, texts in candidates])
+    similarities = similarity_scores(question, [texts for _, texts in candidates])
     ranked = []
-    for document_index, (document, windows, texts) in enumerate(candidates):
-        best_by_page = {}
-        for index, ((page, window), text) in enumerate(zip(windows, texts)):
+    for group_index, (windows, texts) in enumerate(candidates):
+        best = {}
+        for index, ((location, value, _), text) in enumerate(zip(windows, texts)):
             matched = len(terms & keywords(text))
             score = float(matched)
             if similarities is not None:
-                similarity = similarities[document_index][index]
+                similarity = similarities[group_index][index]
                 semantic_score = max(0.0, similarity - MIN_SEMANTIC_SIMILARITY)
                 score = semantic_score + KEYWORD_BOOST * matched / len(terms)
-            if score > best_by_page.get(page, (0, None))[0]:
-                best_by_page[page] = (score, window)
-        ranked.extend((score, make_excerpt(document, page, window)) for page, (score, window) in best_by_page.items())
+            if score > best.get(location, (0, None))[0]:
+                best[location] = (score, value)
+        ranked.extend(best.values())
     ranked.sort(key=lambda hit: hit[0], reverse=True)
-    return [excerpt for _, excerpt in ranked[:6]]
+    return [value for _, value in ranked[:limit]]
+
+
+def retrieve(documents: list[Document], question: str) -> list[Excerpt]:
+    groups = (
+        [(page, (document, page, window), text) for (page, window), text in zip(windows, texts)]
+        for document, windows, texts in search_windows(documents)
+    )
+    return [make_excerpt(document, page, window) for document, page, window in ranked_windows(question, groups)]
 
 
 def find_signatures(documents: list[Document]) -> list[tuple[str, Excerpt]]:

@@ -1,0 +1,241 @@
+import React, { useState } from "react";
+
+const paths = {
+  search: "M20 20l-4.1-4.1M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z",
+  summary: "M7 3h7l4 4v14H7zM14 3v5h4M10 12h5m-5 4h5",
+  package: "m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5",
+  spellcheck: "m2 17 5-11 5 11m-8-4h6m4 3 2 2 5-6",
+  scan: "M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6zM9 12l2 2 4-4",
+  settings: "M5 6h14M5 12h14M5 18h14M9 4v4m6 2v4m-5 2v4",
+  plus: "M12 5v14M5 12h14",
+  at: "M16 7v7a2 2 0 0 0 4 0v-2a8 8 0 1 0-5 7m1-8a4 4 0 1 0-1 3",
+  send: "M12 19V5m-6 6 6-6 6 6",
+  close: "m6 6 12 12M6 18 18 6",
+  file: "M6 3h8l4 4v14H6zM14 3v5h4",
+  external: "M13 5h6v6m0-6-9 9m7-1v6H5V7h6",
+  copy: "M8 8h12v12H8zM15 4H4v11",
+  message: "M20 16a2 2 0 0 1-2 2H9l-5 3V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z",
+  refresh: "M19 11a7 7 0 1 0-2 6m2-11v5h-5",
+};
+
+export function ScenarioIcon({ name }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={paths[name] ?? paths.settings} />
+    </svg>
+  );
+}
+
+export function ScenarioRail({ catalog, custom, selected, onSelect }) {
+  const builtins = catalog.data?.builtins ?? [];
+  const operations = new Map((catalog.data?.operations ?? []).map((operation) => [operation.id, operation]));
+  const choices = [
+    ...builtins.map(({ id, draft, unavailable_reasons }) => ({ id, ...draft, reason: unavailable_reasons[0] })),
+    ...(custom.data ?? []).map((draft) => ({
+      ...draft, reason: draft.operations.every(({ id }) => !operations.get(id)?.available)
+        ? "Операции сценария недоступны." : "",
+    })),
+  ];
+  return (
+    <aside className="scenario-rail" aria-labelledby="scenario-rail-label">
+      <h2 id="scenario-rail-label">Сценарии</h2>
+      {catalog.error ? (
+        <p role="status">{catalog.error} <button type="button" onClick={catalog.retry}>Повторить</button></p>
+      ) : (
+        <div className="scenario-choices">
+          {choices.map(({ id, title, description, icon, reason }) => (
+            <button type="button" key={id} disabled={!!reason} title={reason || undefined}
+              aria-pressed={selected === id} className="scenario-choice" onClick={() => onSelect(id)}>
+              <span className="scenario-choice-icon"><ScenarioIcon name={icon} /></span>
+              <span><strong>{title}</strong><small>{reason || description}</small></span>
+            </button>
+          ))}
+        </div>
+      )}
+    </aside>
+  );
+}
+
+function locationLabel(source) {
+  const location = source.location;
+  if (location.kind === "pdf") return `PDF · стр. ${location.page}`;
+  if (location.kind === "xlsx") return `XLSX · ${location.sheet}!${location.cell}`;
+  return `DOCX · раздел ${location.section}, блок ${location.block_path.join(".")}`;
+}
+
+function SourceCard({ source, onSendToModel }) {
+  const page = source.location.kind === "pdf" ? source.location.page : null;
+  return (
+    <article className="scenario-source">
+      <span className={`scenario-file-icon scenario-file-${source.format}`}><ScenarioIcon name="file" /></span>
+      <div>
+        <strong>{source.title}</strong>
+        <small>{locationLabel(source)}</small>
+        <blockquote>{source.quote}</blockquote>
+      </div>
+      <div className="scenario-source-actions">
+        <a href={source.original_url} target="_blank" rel="noreferrer" className="scenario-source-open">
+          {page ? `Открыть стр. ${page}` : "Открыть файл"} <ScenarioIcon name="external" />
+        </a>
+        {onSendToModel && source.quote.length <= 1200 && (
+          <button type="button" className="scenario-source-model" onClick={() => onSendToModel([source.id])}
+            title="Передать DeepSeek эту выдержку и текущий запрос">
+            Отправить выдержку в DeepSeek
+          </button>
+        )}
+      </div>
+    </article>
+  );
+}
+
+export const finalStates = new Set(["completed", "cancelled", "failed"]);
+const statusLabels = {
+  confirmed: "Подтверждено", potential: "Потенциальное замечание", needs_review: "Нужна сверка",
+  not_found: "Не найдено", not_checked: "Не проверено", unavailable: "Недоступно",
+};
+const phases = {
+  queued: "Ожидает запуска", local: "Обрабатываю документы", extracting: "Извлекаю текст",
+  blocks: "Проверяю блоки", cross_check: "Сверяю между блоками", done: "Готово",
+};
+
+export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAttach, onSendToModel, topics = {} }) {
+  const [copyState, setCopyState] = useState("");
+  const run = turn.run;
+  const result = run?.result;
+  const pending = !turn.error && (!run || !finalStates.has(run.state));
+  const sources = result?.sources ?? [];
+  const sendToModel = !pending && !busy ? onSendToModel : null;
+  const findings = result?.findings ?? [];
+  const aiSummary = findings.find((item) => item.code === "ai_summary");
+  const primaryFindings = aiSummary ? [aiSummary] : findings.filter((item) =>
+    (item.operation === "search" || item.operation === "summary") && item.status === "confirmed"
+  ).slice(0, 3);
+  const details = findings.filter((item) => !primaryFindings.includes(item) && !(
+    item.operation === "search" && item.status === "not_found" && !item.detail
+  ));
+  const stats = Object.entries(statusLabels).map(([key, label]) => ({
+    key, label, count: details.filter((item) => item.status === key).length,
+  })).filter((item) => item.count);
+  const summaryExcerpts = turn.scenario === "summary" && sendToModel && !aiSummary
+    ? sources.filter(({ quote }) => quote.length <= 1200).slice(0, 8)
+    : [];
+  const missing = (result?.actions ?? []).filter(({ type }) => type === "attach_missing");
+
+  return (
+    <article className="scenario-turn">
+      <div className="scenario-question">
+        <span className="scenario-mode-tag"><ScenarioIcon name={turn.icon ?? "search"} />{turn.title}</span>
+        {turn.labels.length > 0 && <span className="scenario-question-scope">{turn.labels.join(" · ")}</span>}
+        {turn.question && <p>{turn.question}</p>}
+      </div>
+      <div className="scenario-assistant">
+        <span className="scenario-assistant-mark" aria-hidden="true">К</span>
+        <div className="scenario-reply">
+          <h2>КАНТКОД</h2>
+          {turn.error && <p className="scenario-error" role="alert">{turn.error}</p>}
+          {pending && (
+            <div className="scenario-progress" role="status">
+              {run?.state === "cancelling" ? "Останавливаю…" : phases[run?.progress.phase ?? "queued"]}
+              {run?.progress.total > 0 && ` · ${run.progress.completed} / ${run.progress.total}`}
+              {run?.id && run.state !== "cancelling" && <button type="button" onClick={() => onCancel(run.id)}>Отменить</button>}
+            </div>
+          )}
+          {run?.state === "cancelled" && <p role="status">Запуск отменён.</p>}
+          {run?.state === "failed" && <p role="status">Запуск прерван.</p>}
+          {result && (
+            <>
+              {result.ai.some(({ state }) => state === "completed" || state === "partial") && (
+                <small className="scenario-ai-label">С участием DeepSeek</small>
+              )}
+              {result.operations.map((operation) => <p key={operation.operation}>{operation.summary}</p>)}
+              {!result.operations.length && <p>{result.summary}</p>}
+              {primaryFindings.map((item, index) => (
+                <p className="scenario-answer-line" key={index}>
+                  {item.topic && topics[item.topic] && <strong>{topics[item.topic]} · </strong>}
+                  {item.detail || item.title}
+                </p>
+              ))}
+              {summaryExcerpts.length > 0 && (
+                <details className="scenario-details scenario-summary-consent">
+                  <summary>Сводка с DeepSeek</summary>
+                  <p>DeepSeek получит текст запроса и выдержки из списка.</p>
+                  <ul>{summaryExcerpts.map((source) => (
+                    <li key={source.id}><strong>{source.title}</strong><blockquote>{source.quote}</blockquote></li>
+                  ))}</ul>
+                  <button type="button" onClick={() => sendToModel(summaryExcerpts.map(({ id }) => id))}>
+                    Подтвердить и отправить выдержки
+                  </button>
+                </details>
+              )}
+              {details.length > 0 && (
+                <details className="scenario-details">
+                  <summary>Замечания и результаты · {details.length}</summary>
+                  <div className="scenario-result-counts">
+                    {stats.map((item) => <span key={item.key}>{item.label} · {item.count}</span>)}
+                  </div>
+                  <ul>
+                    {details.map((item, index) => (
+                      <li key={index}><strong>{item.title}</strong>{item.detail && <p>{item.detail}</p>}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              {sources.length > 0 && (
+                <section aria-label="Источники" className="scenario-sources">
+                  <SourceCard source={sources[0]} onSendToModel={sendToModel} />
+                  {sources.length > 1 && <details className="scenario-details">
+                    <summary>Другие источники · {sources.length - 1}</summary>
+                    <div className="scenario-more-sources">
+                      {sources.slice(1).map((source) => <SourceCard key={source.id} source={source} onSendToModel={sendToModel} />)}
+                    </div>
+                  </details>}
+                </section>
+              )}
+              {missing.length > 0 && (
+                <div className="scenario-reply-actions">
+                  {missing.map((item, index) => <button key={index} type="button" onClick={onAttach}><ScenarioIcon name="plus" />{item.label}</button>)}
+                </div>
+              )}
+              {(result.errors.length > 0 || result.limitations.length > 0 || result.coverage.some(({ documents }) =>
+                documents.some(({ state }) => state !== "processed"))) && (
+                <details className="scenario-details">
+                  <summary>Охват и ограничения</summary>
+                  {[...result.errors, ...result.limitations].map((item, index) => <p key={index}>{item.message}</p>)}
+                  {result.coverage.flatMap((coverage) => coverage.documents.map((doc) => (
+                    <div key={`${coverage.operation}/${doc.document_id}`}>
+                      <p><strong>{turn.documents.find(({ id }) => id === doc.document_id)?.title ?? doc.document_id}</strong>
+                        {doc.total_pages != null && ` · страниц с текстом ${doc.text_pages ?? 0} из ${doc.total_pages}`}
+                        {doc.fully_processed_pages != null && ` · полностью проверено ${doc.fully_processed_pages}`}
+                      </p>
+                      {doc.reason && <p>{doc.reason}</p>}
+                      {doc.skipped_pages?.map(({ page, reason }) => <p key={page}>Стр. {page} · {reason}</p>)}
+                    </div>
+                  )))}
+                </details>
+              )}
+            </>
+          )}
+          {!pending && (
+            <div className="scenario-reply-actions">
+              {result?.markdown && <button type="button" onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(result.markdown);
+                  setCopyState("Скопировано");
+                } catch {
+                  setCopyState("Не удалось скопировать");
+                }
+              }}><ScenarioIcon name="copy" />{copyState || "Копировать"}</button>}
+              <button type="button" disabled={busy} onClick={() => onFollowUp(turn)}>
+                <ScenarioIcon name="message" />Уточнить
+              </button>
+              <button type="button" disabled={busy} onClick={() => onRerun(turn)}>
+                <ScenarioIcon name="refresh" />Повторить
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </article>
+  );
+}
