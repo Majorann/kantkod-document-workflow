@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
+import { CaseShare } from "./case-share.jsx";
+import { caseChatScope, emptyThreads } from "./chat-history.js";
 import { DocumentChat } from "./document-chat.jsx";
 import {
   DocumentDate, documentUrl, inventoryUrl, libraryUrl, PdfLink, RequestError, sendJson, uploadPdf, useResource,
@@ -97,13 +99,18 @@ export function useCases(library) {
   return { ...cases, pendingIds, assign, save, attach, attachments };
 }
 
-export function CaseEditor({ editor, cases, onClose, onSaved }) {
+export function CaseEditor({ editor, cases, chats, onClose, onSaved }) {
   const dialog = useRef(null);
+  const shareTrigger = useRef(null);
   const settings = useResource(editor.id ? `${casesUrl}/${encodeURIComponent(editor.id)}/settings` : null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [sharing, setSharing] = useState(false);
 
   useEffect(() => { dialog.current.showModal(); }, []);
+  useEffect(() => {
+    if (!sharing) shareTrigger.current?.focus();
+  }, [sharing]);
 
   async function submit(event) {
     event.preventDefault();
@@ -124,35 +131,46 @@ export function CaseEditor({ editor, cases, onClose, onSaved }) {
   }
 
   return (
-    <dialog className="surface case-editor" ref={dialog} aria-labelledby="case-editor-title" onClose={onClose}
-      onCancel={(event) => { if (pending) event.preventDefault(); }}>
-      <h2 id="case-editor-title">{editor.id ? "Настройки дела" : "Новое дело"}</h2>
-      {editor.id && settings.error && <RequestError message={settings.error} retry={settings.retry} />}
-      {editor.id && !settings.data && !settings.error && <p role="status">Загружаю настройки…</p>}
-      {editor.id && !settings.data && <button type="button" className="button secondary" onClick={onClose}>Закрыть</button>}
-      {(!editor.id || settings.data) && (
-        <form className="case-fields" onSubmit={submit}>
-          <label>Название<input name="title" maxLength={200} required defaultValue={settings.data?.title} /></label>
-          {!editor.id && (
-            <div className="case-fields-row">
-              <label>Индекс дела<input name="index" maxLength={80} required placeholder="01-01" /></label>
-              <label>Срок хранения<input name="retention" maxLength={120} required /></label>
+    <dialog className="surface case-editor" ref={dialog} onClose={onClose}
+      aria-labelledby={sharing ? "case-share-title" : "case-editor-title"}
+      onCancel={(event) => {
+        if (pending || sharing) event.preventDefault();
+        if (sharing) setSharing(false);
+      }}>
+      {sharing && <CaseShare caseId={editor.id} title={settings.data.title}
+        hasDocuments={!!cases.data?.find(({ id }) => id === editor.id)?.documents.length}
+        threads={chats.history.get(caseChatScope(editor.id)) ?? emptyThreads} onClose={() => setSharing(false)} />}
+      <div hidden={sharing}>
+        <h2 id="case-editor-title">{editor.id ? "Настройки дела" : "Новое дело"}</h2>
+        {editor.id && settings.error && <RequestError message={settings.error} retry={settings.retry} />}
+        {editor.id && !settings.data && !settings.error && <p role="status">Загружаю настройки…</p>}
+        {editor.id && !settings.data && <button type="button" className="button secondary" onClick={onClose}>Закрыть</button>}
+        {(!editor.id || settings.data) && (
+          <form className="case-fields" onSubmit={submit}>
+            <label>Название<input name="title" maxLength={200} required defaultValue={settings.data?.title} /></label>
+            {!editor.id && (
+              <div className="case-fields-row">
+                <label>Индекс дела<input name="index" maxLength={80} required placeholder="01-01" /></label>
+                <label>Срок хранения<input name="retention" maxLength={120} required /></label>
+              </div>
+            )}
+            <label>Инструкции для DeepSeek<textarea name="instructions" rows={4} maxLength={4000}
+              defaultValue={settings.data?.instructions} placeholder="Например, указывай сроки и ответственных в таблице" /></label>
+            {!!(editor.files?.length || editor.documentIds?.length) && <p className="muted" role="status">
+              Будет прикреплено файлов: {(editor.files?.length ?? 0) + (editor.documentIds?.length ?? 0)}.
+            </p>}
+            {error && <RequestError message={error} />}
+            <div className="case-actions">
+              {editor.id && <button ref={shareTrigger} type="button" className="button secondary" disabled={pending}
+                onClick={() => setSharing(true)}>Поделиться</button>}
+              <button type="button" className="button secondary" onClick={onClose} disabled={pending}>Отмена</button>
+              <button type="submit" className="button primary" disabled={pending}>
+                {pending ? "Сохраняю…" : editor.id ? "Сохранить" : "Создать дело"}
+              </button>
             </div>
-          )}
-          <label>Инструкции для DeepSeek<textarea name="instructions" rows={4} maxLength={4000}
-            defaultValue={settings.data?.instructions} placeholder="Например, указывай сроки и ответственных в таблице" /></label>
-          {!!(editor.files?.length || editor.documentIds?.length) && <p className="muted" role="status">
-            Будет прикреплено файлов: {(editor.files?.length ?? 0) + (editor.documentIds?.length ?? 0)}.
-          </p>}
-          {error && <RequestError message={error} />}
-          <div className="case-actions">
-            <button type="button" className="button secondary" onClick={onClose} disabled={pending}>Отмена</button>
-            <button type="submit" className="button primary" disabled={pending}>
-              {pending ? "Сохраняю…" : editor.id ? "Сохранить" : "Создать дело"}
-            </button>
-          </div>
-        </form>
-      )}
+          </form>
+        )}
+      </div>
     </dialog>
   );
 }

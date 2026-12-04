@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { countMessages, emptyThreads } from "./chat-history.js";
+import { caseChatScope, countMessages, emptyThreads } from "./chat-history.js";
 import { ChatIcon } from "./chat-icons.jsx";
 import { libraryUrl, RequestError, sendJson, SourceLink } from "./ui.jsx";
 
@@ -112,7 +112,7 @@ function ChatAnswer({ reply, documentId, showPage, openTab, draftQuestion, pendi
 }
 
 export function DocumentChat({ active, document, showPage, openTab, chats, chatId, caseItem, allowModel }) {
-  const scope = caseItem ? `@case/${caseItem.id}` : document.id;
+  const scope = caseItem ? caseChatScope(caseItem.id) : document.id;
   const endpoint = caseItem ? `/cases/${encodeURIComponent(caseItem.id)}/chat` : `/${encodeURIComponent(document.id)}/chat`;
   const threads = chats.history.get(scope) ?? emptyThreads;
   const [threadId, setThreadId] = useState(() => threads.find((thread) => thread.id === chatId)?.id ?? threads[0]?.id ?? null);

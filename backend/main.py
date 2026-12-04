@@ -13,7 +13,10 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from .checks.completeness import analyze_completeness
-from .core.archive import ArchiveSourceChanged, CHUNK_SIZE, build_archive
+from .core.archive import (
+    ArchiveSourceChanged, CaseArchiveOptions, CaseArchiveRequest, CaseChecks, CaseCopy, CHUNK_SIZE,
+    build_archive, case_archive_options,
+)
 from .core.document_relationships import Relationship, find_relationships
 from .core.document_chat import CaseChatRequest, ChatReply, ChatRequest, chat, chat_case
 from .core.document_search import SearchRequest, SearchResult, search
@@ -53,6 +56,7 @@ if fixture_path.is_file():
     mock_results[mock_result.dataset_id] = mock_result.model_copy(update={"mock": True})
 analyses: dict[str, AnalysisState] = {}
 analysis_results: dict[str, AnalysisResult] = {}
+analysis_source_checksums: dict[str, Optional[str]] = {}
 MAX_PDF_BYTES = 100 * 1024 * 1024
 
 
@@ -77,6 +81,8 @@ async def finish_analysis(
             checks=checks,
         )
     analysis_results[analysis.analysis_id] = result
+    if isinstance(source, Document):
+        analysis_source_checksums[analysis.analysis_id] = source.ocr.sha256 if source.ocr else None
     analyses[analysis.analysis_id] = analysis.model_copy(update={"state": "completed", "mock": result.mock})
 
 
@@ -332,13 +338,53 @@ def export_archive() -> StreamingResponse:
     cases = cases_or_error(library)
     if not any(case.documents for case in cases):
         raise HTTPException(status_code=409, detail="Для архива нужны документы с подтверждённым делом.")
+    return archive_response(cases, library, "electronic-archive.zip")
 
+
+def archive_case(case_id: str, library: dict[str, Document]) -> CaseInventory:
+    case = next((item for item in cases_or_error(library) if item.id == case_id), None)
+    if case is None:
+        raise HTTPException(status_code=404, detail="Дело не найдено.")
+    return case
+
+
+def archive_checks(case: CaseInventory) -> CaseChecks:
+    checks = {document.id: [] for document in case.documents}
+    for analysis_id, result in tuple(analysis_results.items()):
+        if (result.dataset_id in checks and analysis_id in analysis_source_checksums
+                and analyses[analysis_id].state == "completed"):
+            checks[result.dataset_id].append((analysis_source_checksums[analysis_id], result))
+    return checks
+
+
+@app.get("/api/v1/library/cases/{case_id}/archive/options")
+def export_case_options(case_id: str) -> CaseArchiveOptions:
+    library = library_or_error()
+    case = archive_case(case_id, library)
+    return case_archive_options(case, library, archive_checks(case))
+
+
+@app.post("/api/v1/library/cases/{case_id}/archive", response_class=StreamingResponse)
+def export_case_archive(case_id: str, request: CaseArchiveRequest) -> StreamingResponse:
+    library = library_or_error()
+    case = archive_case(case_id, library)
+    return archive_response(
+        [case], library, f"case-{case.id}.zip", case_copy=CaseCopy(request, archive_checks(case) if request.checks else {}),
+    )
+
+
+def archive_response(
+    cases: list[CaseInventory], library: dict[str, Document], filename: str, *, case_copy: CaseCopy | None = None,
+) -> StreamingResponse:
     try:
         output = TemporaryFile(mode="w+b")
     except OSError:
         raise HTTPException(status_code=503, detail="Не удалось подготовить временный файл архива.") from None
     try:
-        build_archive(output, cases, library)
+        if case_copy is None:
+            build_archive(output, cases, library)
+        else:
+            build_archive(output, cases, library, case_copy=case_copy)
         size = output.tell()
         output.seek(0)
     except ArchiveSourceChanged as error:
@@ -355,7 +401,7 @@ def export_archive() -> StreamingResponse:
         iter(lambda: output.read(CHUNK_SIZE), b""),
         media_type="application/zip",
         headers={
-            "Content-Disposition": 'attachment; filename="electronic-archive.zip"',
+            "Content-Disposition": f'attachment; filename="{filename}"',
             "Content-Length": str(size),
         },
         background=BackgroundTask(output.close),

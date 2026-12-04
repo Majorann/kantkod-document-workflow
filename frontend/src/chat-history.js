@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
 const storagePrefix = "kantkod.document-chats.v1.";
+const caseScopePrefix = "@case/";
 export const emptyThreads = [];
 export const searchChatScope = "@library-search";
+export const caseChatScope = (caseId) => `${caseScopePrefix}${caseId}`;
 
 export function threadTitle(thread) {
   const first = thread.turns[0];
@@ -81,7 +83,9 @@ export function useChatHistory() {
       : [...turns, turn];
     const next = thread
       ? threads.map((item) => item.id === threadId ? { ...item, turns: nextTurns } : item)
-      : [{ id: threadId, turns: nextTurns }, ...threads];
+      : [{ id: threadId, turns: nextTurns,
+        ...(documentId.startsWith(caseScopePrefix) ? { createdAt: new Date().toISOString() } : {}),
+      }, ...threads];
     try {
       localStorage.setItem(key, JSON.stringify(next));
       if (unsavedDocuments.current.has(documentId)) {

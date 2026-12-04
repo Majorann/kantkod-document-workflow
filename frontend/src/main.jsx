@@ -114,7 +114,8 @@ function App() {
           library={library} chats={chats} onEdit={setCaseEditor} />}
         {checking && <Completeness documents={library.data ?? []} readJson={readJson} allowModel={allowModel} />}
       </main>
-      {caseEditor && <CaseEditor editor={caseEditor} cases={cases} onClose={() => setCaseEditor(null)} onSaved={onCaseSaved} />}
+      {caseEditor && <CaseEditor editor={caseEditor} cases={cases} chats={chats}
+        onClose={() => setCaseEditor(null)} onSaved={onCaseSaved} />}
     </div>
   );
 }
