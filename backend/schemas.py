@@ -59,3 +59,16 @@ class AnalysisResult(BaseModel):
     dataset_id: str
     mock: bool
     checks: list[Check]
+
+
+class DocumentReview(BaseModel):
+    result: Optional[AnalysisResult]
+    stale: bool
+    total_pages: Optional[int]
+    missing_pages: list[int]
+
+
+class ReviewSummary(BaseModel):
+    state: Literal["not_checked", "stale", "completed"]
+    needs_review: int = 0
+    mismatch: int = 0

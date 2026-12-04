@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { SourceLink } from "./ui.jsx";
+import { libraryUrl, readJson, RequestError, SourceLink, useResource } from "./ui.jsx";
 
 const analysisUrl = "/api/v1/analyses";
 const statusLabels = {
@@ -48,27 +48,62 @@ function CheckRow({ check, document, showPage }) {
   );
 }
 
-export function Completeness({ documents, document, readJson, allowModel, showPage }) {
+export function Completeness({ documents = [], document, allowModel, showPage, recognition, active = true }) {
   const [selectedId, setSelectedId] = useState("");
-  const documentId = document?.id ?? selectedId;
+  const selected = document ?? documents.find(({ id }) => id === selectedId);
   const Heading = document ? "h2" : "h1";
+  return (
+    <section id="completeness" aria-label="Проверка комплектности">
+      <Heading tabIndex={-1}>Проверка комплектности</Heading>
+      {!document && (
+        <div className="surface card">
+          <label htmlFor="completeness-document">Документ для проверки</label>
+          <select id="completeness-document" value={selectedId} onChange={(event) => setSelectedId(event.target.value)}>
+            <option value="">Выберите документ</option>
+            {documents.map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
+          </select>
+        </div>
+      )}
+      {selected && <DocumentCheck key={selected.id} document={selected} allowModel={allowModel} showPage={showPage}
+        recognition={recognition} active={active} />}
+    </section>
+  );
+}
+
+function DocumentCheck({ document, allowModel, showPage, recognition, active }) {
+  const documentId = document.id;
+  const status = recognition.status;
+  const recognizing = status?.active_id === documentId || status?.queued_ids.includes(documentId);
+  const endpoint = `${libraryUrl}/${encodeURIComponent(documentId)}/completeness`;
+  const review = useResource(active ? endpoint : null, status?.revision);
   const [running, setRunning] = useState(false);
-  const [result, setResult] = useState(null);
   const [error, setError] = useState("");
   const [reviewOnly, setReviewOnly] = useState(false);
   const request = useRef(null);
+  const [startingOcr, setStartingOcr] = useState(false);
 
   useEffect(() => () => request.current?.abort(), []);
 
+  async function recognize() {
+    setStartingOcr(true);
+    setError("");
+    try {
+      await recognition.start(documentId);
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setStartingOcr(false);
+    }
+  }
+
   async function submit(event) {
     event.preventDefault();
-    if (request.current || !documentId) return;
+    if (request.current || recognizing || startingOcr) return;
     const controller = new AbortController();
     const { signal } = controller;
     request.current = controller;
     setRunning(true);
     setError("");
-    setResult(null);
     setReviewOnly(false);
     const timeout = window.setTimeout(() => controller.abort("timeout"), 30000);
     try {
@@ -81,7 +116,8 @@ export function Completeness({ documents, document, readJson, allowModel, showPa
       while (!signal.aborted) {
         const next = await readJson(`${analysisUrl}/${state.analysis_id}/result`, { signal });
         if (next.state !== "running") {
-          setResult(next);
+          review.setData(null);
+          review.retry();
           break;
         }
         await new Promise((resolve) => window.setTimeout(resolve, 300));
@@ -96,32 +132,36 @@ export function Completeness({ documents, document, readJson, allowModel, showPa
     }
   }
 
+  const result = review.data?.result;
   const checks = result?.checks ?? [];
   const visible = checks.map((check, index) => ({ check, index })).filter(
     ({ check }) => !reviewOnly || ["needs_review", "external_source_unavailable"].includes(check.status),
   );
 
   return (
-    <section id="completeness" aria-label="Проверка комплектности">
-      <Heading tabIndex={-1}>Проверка комплектности</Heading>
+    <>
       <form className="surface card" onSubmit={submit}>
+        {review.data && <Coverage document={document} review={review.data} showPage={showPage} />}
         <div className="actions">
-          {!document && <label htmlFor="completeness-document">Документ для проверки</label>}
-          {!document && <select id="completeness-document" value={documentId} disabled={running}
-            onChange={(event) => {
-              setSelectedId(event.target.value);
-              setResult(null);
-              setError("");
-            }}>
-            <option value="">Выберите документ</option>
-            {documents.map((document) => <option key={document.id} value={document.id}>{document.title}</option>)}
-          </select>}
-          <button className="button primary" type="submit" disabled={!documentId || running}>Проверить приложения</button>
+          <button className="button primary" type="submit" disabled={running || recognizing || startingOcr}>
+            {review.data?.stale ? "Проверить приложения заново" : "Проверить приложения"}
+          </button>
+          {review.data?.missing_pages.length > 0 && (
+            <button type="button" className="button secondary" onClick={recognize}
+              disabled={!status || running || recognizing || startingOcr}>
+              {document.indexed_pages.length ? "Распознать заново" : "Распознать PDF"}
+            </button>
+          )}
         </div>
       </form>
       {running && <p role="status">В работе</p>}
+      {(recognizing || startingOcr) && <p role="status">Идёт распознавание PDF…</p>}
+      {!review.data && !review.error && !running && <p role="status">Загружаю сведения о проверке…</p>}
+      {review.error && <RequestError message={review.error} retry={review.retry} />}
       {error && <p role="alert">{error}</p>}
-      {result && (
+      {status?.errors[documentId] && <RequestError message={status.errors[documentId]} />}
+      {review.data?.stale && <p role="status">Сохранённая проверка устарела. Проверьте приложения заново.</p>}
+      {result && !review.error && !running && !recognizing && !startingOcr && (
         <>
           <p role="status">Проверка завершена. Строк: {checks.length}.</p>
           <p className="muted">{result.mock ? "Локальная проверка" : "Предложения DeepSeek сверены по OCR"}</p>
@@ -135,6 +175,27 @@ export function Completeness({ documents, document, readJson, allowModel, showPa
           ))}
         </>
       )}
-    </section>
+    </>
+  );
+}
+
+function Coverage({ document, review, showPage }) {
+  if (review.total_pages === null) return <p>Не удалось определить число страниц PDF.</p>;
+  const { total_pages: total, missing_pages: missing } = review;
+  return (
+    <div className="check-coverage">
+      <p>Страниц с распознанным текстом: {total - missing.length} из {total}.</p>
+      {missing.length > 0 && (
+        <details open={missing.length <= 8 ? true : undefined}>
+          <summary>Страницы без распознанного текста ({missing.length})</summary>
+          <div className="actions">
+            {missing.map((page) => (
+              <SourceLink key={page} source={{ document_id: document.id, pdf_url: document.pdf_url, page }}
+                showPage={showPage}>Открыть стр. {page}</SourceLink>
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
   );
 }

@@ -999,7 +999,11 @@ blockquote {
 .case-share { display: grid; gap: var(--space-3); overflow-wrap: anywhere; }
 .case-share summary { cursor: pointer; }
 .case-share-options, .case-share-chats { display: grid; gap: var(--space-2); margin-top: var(--space-2); }
-.case-share-options label { display: flex; align-items: start; gap: var(--space-2); }
+.case-share-option label, .case-share-chats label { display: flex; align-items: start; gap: var(--space-2); }
+.case-review-link { display: inline-block; margin-top: var(--space-1); }
+.check-coverage { display: grid; gap: var(--space-2); margin-bottom: var(--space-3); }
+.check-coverage summary { cursor: pointer; }
+.check-coverage details .actions { margin-top: var(--space-2); }
 .case-share-option > p, .case-share-chats { padding-inline-start: var(--space-5); }
 .case-share-chats { max-height: min(17rem, 35dvh); overflow: auto; scrollbar-gutter: stable; }
 .case-share-chat-date { display: block; }

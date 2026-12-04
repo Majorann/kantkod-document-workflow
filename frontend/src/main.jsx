@@ -8,12 +8,14 @@ import { useRecognition } from "./recognition.js";
 import { RubricControls } from "./rubrics.jsx";
 import { SearchChat } from "./search-chat.jsx";
 import { Sidebar } from "./sidebar.jsx";
-import { inventoryUrl, libraryUrl, readJson, RequestError, searchUrl, sendJson, useResource } from "./ui.jsx";
+import { inventoryUrl, libraryUrl, RequestError, searchUrl, sendJson, useResource } from "./ui.jsx";
 import "./style.css";
 
 function readPage() {
   const [section, id, itemId] = window.location.hash.slice(2).split("/");
-  if (section === "documents" && id) return { section, id, chatId: itemId };
+  if (section === "documents" && id) {
+    return itemId === "completeness" ? { section, id, tab: itemId } : { section, id, chatId: itemId };
+  }
   if (section === "cases") return { section, id, documentId: itemId };
   if (section === "completeness") return { section };
   return { section: section === "library" ? "library" : "search", id };
@@ -96,8 +98,8 @@ function App() {
       <main className={browsing ? "page search-page" : "page"}>
         <SearchChat active={browsing} threadId={threadId} chats={chats} library={library} cases={cases} rubrics={rubrics}
           allowModel={allowModel} onCreate={(id) => { window.location.hash = searchUrl(id, page.section); }} />
-        {opened && current && <DocumentWorkspace key={current.id} document={current} documents={library.data}
-          cases={cases} allowModel={allowModel}
+        {opened && current && <DocumentWorkspace key={`${current.id}/${page.tab ?? ""}`}
+          document={current} documents={library.data} cases={cases} allowModel={allowModel} initialTab={page.tab}
           recognition={recognition} chats={chats} chatId={page.chatId}
           rubricControls={<RubricControls rubrics={rubrics.data} error={rubrics.error}
             currentRubricId={rubrics.data?.find((rubric) => rubric.document_ids.includes(current.id))?.id}
@@ -111,8 +113,8 @@ function App() {
           </section>
         )}
         {inventory && <Inventory cases={cases} caseId={page.id} documentId={page.documentId}
-          library={library} chats={chats} onEdit={setCaseEditor} />}
-        {checking && <Completeness documents={library.data ?? []} readJson={readJson} allowModel={allowModel} />}
+          library={library} chats={chats} recognitionRevision={recognition.status?.revision} onEdit={setCaseEditor} />}
+        {checking && <Completeness documents={library.data ?? []} recognition={recognition} allowModel={allowModel} />}
       </main>
       {caseEditor && <CaseEditor editor={caseEditor} cases={cases} chats={chats}
         onClose={() => setCaseEditor(null)} onSaved={onCaseSaved} />}

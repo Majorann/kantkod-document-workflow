@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import re
 import sqlite3
 from contextlib import asynccontextmanager
@@ -13,6 +14,9 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from .checks.completeness import analyze_completeness
+from .core.analysis_history import (
+    ReviewVersion, current_results, has_document_result, result_by_id, review_version, save_result,
+)
 from .core.archive import (
     ArchiveSourceChanged, CaseArchiveOptions, CaseArchiveRequest, CaseChecks, CaseCopy, CHUNK_SIZE,
     build_archive, case_archive_options,
@@ -25,6 +29,7 @@ from .core.filing import (
     CaseSuggestion, assign, assigned_case, case_catalog, case_settings, create_case, inventory, suggest_case, update_case,
 )
 from .core.library import Document, DocumentCard, LibraryEntry, read_library, uploads_path
+from .core.ocr import pdf_page_count
 from .core.recognition_queue import RecognitionQueue, RecognitionSettings, RecognitionStatus
 from .core.revisions import RevisionComparison, compare_revisions
 from .core.rubrics import (
@@ -36,7 +41,7 @@ from .core.rubrics import (
     list_groups,
     set_rubric,
 )
-from .schemas import AnalysisRequest, AnalysisResult, AnalysisState
+from .schemas import AnalysisRequest, AnalysisResult, AnalysisState, DocumentReview, ReviewSummary
 
 
 @asynccontextmanager
@@ -55,35 +60,46 @@ if fixture_path.is_file():
     mock_result = AnalysisResult.model_validate_json(fixture_path.read_text(encoding="utf-8"))
     mock_results[mock_result.dataset_id] = mock_result.model_copy(update={"mock": True})
 analyses: dict[str, AnalysisState] = {}
-analysis_results: dict[str, AnalysisResult] = {}
-analysis_source_checksums: dict[str, Optional[str]] = {}
+failed_analyses: set[str] = set()
 MAX_PDF_BYTES = 100 * 1024 * 1024
+logger = logging.getLogger(__name__)
 
 
-def find_analysis(analysis_id: str) -> AnalysisState:
-    if analysis_id not in analyses:
+def saved_result(analysis_id: str) -> AnalysisResult:
+    if analysis_id in failed_analyses:
+        raise HTTPException(status_code=503, detail="Не удалось завершить и сохранить проверку. Повторите запуск.")
+    try:
+        result = result_by_id(analysis_id)
+    except (OSError, sqlite3.Error, ValueError):
+        raise HTTPException(status_code=503, detail="Не удалось прочитать историю проверок.") from None
+    if result is None:
         raise HTTPException(status_code=404, detail="Запуск не найден.")
-    return analyses[analysis_id]
+    return result
 
 
 async def finish_analysis(
-    analysis: AnalysisState, source: Union[Document, AnalysisResult], allow_model: bool,
+    analysis: AnalysisState, source: Union[Document, AnalysisResult], allow_model: bool, version: ReviewVersion | None,
 ) -> None:
-    if isinstance(source, AnalysisResult):
-        await asyncio.sleep(0.5)
-        result = source.model_copy(update={"analysis_id": analysis.analysis_id})
-    else:
-        checks, mock = await run_in_threadpool(analyze_completeness, source, allow_model=allow_model)
-        result = AnalysisResult(
-            analysis_id=analysis.analysis_id,
-            dataset_id=analysis.dataset_id,
-            mock=mock,
-            checks=checks,
-        )
-    analysis_results[analysis.analysis_id] = result
-    if isinstance(source, Document):
-        analysis_source_checksums[analysis.analysis_id] = source.ocr.sha256 if source.ocr else None
-    analyses[analysis.analysis_id] = analysis.model_copy(update={"state": "completed", "mock": result.mock})
+    try:
+        if isinstance(source, AnalysisResult):
+            await asyncio.sleep(0.5)
+            result = source.model_copy(update={"analysis_id": analysis.analysis_id})
+        else:
+            checks, mock = await run_in_threadpool(analyze_completeness, source, allow_model=allow_model)
+            if await run_in_threadpool(review_version, source) != version:
+                raise ValueError("Источники изменились во время проверки.")
+            result = AnalysisResult(
+                analysis_id=analysis.analysis_id,
+                dataset_id=analysis.dataset_id,
+                mock=mock,
+                checks=checks,
+            )
+        await run_in_threadpool(save_result, result, version)
+    except (OSError, sqlite3.Error, ValueError):
+        logger.exception("Could not save analysis %s", analysis.analysis_id)
+        failed_analyses.add(analysis.analysis_id)
+    finally:
+        analyses.pop(analysis.analysis_id, None)
 
 
 @app.post("/api/v1/analyses", status_code=202, responses={404: {}})
@@ -96,6 +112,10 @@ async def start_analysis(
         source = library.get(request.dataset_id)
     if source is None:
         raise HTTPException(status_code=404, detail="Комплект не найден.")
+    try:
+        version = await run_in_threadpool(review_version, source) if isinstance(source, Document) else None
+    except OSError:
+        raise HTTPException(status_code=503, detail="Не удалось прочитать оригинал PDF для проверки.") from None
 
     analysis = AnalysisState(
         analysis_id=str(uuid4()),
@@ -104,13 +124,16 @@ async def start_analysis(
         state="running",
     )
     analyses[analysis.analysis_id] = analysis
-    background_tasks.add_task(finish_analysis, analysis, source, allow_model)
+    background_tasks.add_task(finish_analysis, analysis, source, allow_model, version)
     return analysis
 
 
 @app.get("/api/v1/analyses/{analysis_id}", responses={404: {}})
 async def get_analysis(analysis_id: str) -> AnalysisState:
-    return find_analysis(analysis_id)
+    if analysis := analyses.get(analysis_id):
+        return analysis
+    result = await run_in_threadpool(saved_result, analysis_id)
+    return AnalysisState(analysis_id=result.analysis_id, dataset_id=result.dataset_id, mock=result.mock, state="completed")
 
 
 @app.get(
@@ -119,10 +142,9 @@ async def get_analysis(analysis_id: str) -> AnalysisState:
     responses={202: {"model": AnalysisState}, 404: {}},
 )
 async def get_result(analysis_id: str) -> Union[AnalysisResult, Response]:
-    analysis = find_analysis(analysis_id)
-    if analysis.state == "running":
+    if analysis := analyses.get(analysis_id):
         return JSONResponse(analysis.model_dump(), status_code=202)
-    return analysis_results[analysis_id]
+    return await run_in_threadpool(saved_result, analysis_id)
 
 
 recognition = RecognitionQueue(read_library)
@@ -138,6 +160,31 @@ def library_or_error() -> dict[str, Document]:
 @app.get("/api/v1/library")
 def list_documents() -> list[DocumentCard]:
     return [document.card() for document in library_or_error().values()]
+
+
+def latest_document_analysis(document: Document) -> tuple[AnalysisResult | None, bool]:
+    try:
+        if not has_document_result(document.entry.id):
+            return None, False
+        results = current_results(document.entry.id, review_version(document), latest_only=True)
+    except (OSError, sqlite3.Error, ValueError):
+        raise HTTPException(status_code=503, detail="Не удалось прочитать оригинал PDF или историю проверок.") from None
+    return (results[0], False) if results else (None, True)
+
+
+@app.get("/api/v1/library/{document_id}/completeness")
+def document_completeness(document_id: str) -> DocumentReview:
+    document = library_or_error().get(document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Документ не найден.")
+    result, stale = latest_document_analysis(document)
+    try:
+        total_pages = pdf_page_count(document.path)
+    except (OSError, RuntimeError):
+        total_pages = None
+    indexed = set(document.card().indexed_pages)
+    missing_pages = [page for page in range(1, (total_pages or 0) + 1) if page not in indexed]
+    return DocumentReview(result=result, stale=stale, total_pages=total_pages, missing_pages=missing_pages)
 
 
 @app.get("/api/v1/library/ocr")
@@ -348,20 +395,43 @@ def archive_case(case_id: str, library: dict[str, Document]) -> CaseInventory:
     return case
 
 
-def archive_checks(case: CaseInventory) -> CaseChecks:
-    checks = {document.id: [] for document in case.documents}
-    for analysis_id, result in tuple(analysis_results.items()):
-        if (result.dataset_id in checks and analysis_id in analysis_source_checksums
-                and analyses[analysis_id].state == "completed"):
-            checks[result.dataset_id].append((analysis_source_checksums[analysis_id], result))
+def archive_checks(case: CaseInventory, library: dict[str, Document]) -> CaseChecks:
+    checks: CaseChecks = {card.id: [] for card in case.documents}
+    try:
+        for card in case.documents:
+            if not has_document_result(card.id):
+                continue
+            version = review_version(library[card.id])
+            results = current_results(card.id, version)
+            checks[card.id] = [(version[0], result) for result in reversed(results)]
+    except (OSError, sqlite3.Error, ValueError):
+        raise HTTPException(status_code=503, detail="Не удалось прочитать оригиналы PDF или историю проверок.") from None
     return checks
+
+
+@app.get("/api/v1/library/cases/{case_id}/completeness")
+def case_completeness(case_id: str) -> dict[str, ReviewSummary]:
+    library = library_or_error()
+    case = archive_case(case_id, library)
+    summaries = {}
+    for card in case.documents:
+        result, stale = latest_document_analysis(library[card.id])
+        if result is None:
+            summaries[card.id] = ReviewSummary(state="stale" if stale else "not_checked")
+            continue
+        summaries[card.id] = ReviewSummary(
+            state="completed",
+            needs_review=sum(check.status in {"needs_review", "external_source_unavailable"} for check in result.checks),
+            mismatch=sum(check.status == "mismatch" for check in result.checks),
+        )
+    return summaries
 
 
 @app.get("/api/v1/library/cases/{case_id}/archive/options")
 def export_case_options(case_id: str) -> CaseArchiveOptions:
     library = library_or_error()
     case = archive_case(case_id, library)
-    return case_archive_options(case, library, archive_checks(case))
+    return case_archive_options(case, library, archive_checks(case, library))
 
 
 @app.post("/api/v1/library/cases/{case_id}/archive", response_class=StreamingResponse)
@@ -369,7 +439,8 @@ def export_case_archive(case_id: str, request: CaseArchiveRequest) -> StreamingR
     library = library_or_error()
     case = archive_case(case_id, library)
     return archive_response(
-        [case], library, f"case-{case.id}.zip", case_copy=CaseCopy(request, archive_checks(case) if request.checks else {}),
+        [case], library, f"case-{case.id}.zip",
+        case_copy=CaseCopy(request, archive_checks(case, library) if request.checks else {}),
     )
 
 

@@ -143,8 +143,7 @@ def case_archive_options(case: CaseInventory, library: dict[str, Document], chec
             library[doc_id].entry.attachment_of in case_ids or case_relationships(library, library[doc_id], case_ids)
             for doc_id in case_ids
         ),
-        checks=any(checks_for_version(checks[doc_id], library[doc_id].ocr.sha256 if library[doc_id].ocr else None)
-                   for doc_id in case_ids),
+        checks=any(checks.values()),
     )
 
 

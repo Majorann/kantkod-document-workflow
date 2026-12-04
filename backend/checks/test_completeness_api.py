@@ -5,12 +5,15 @@ import os
 import threading
 import unittest
 from contextlib import ExitStack
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from backend import main
-from backend.core.library import get_library
+from backend.core.filing import CaseCreate, assign, case_catalog, create_case
+from backend.core.library import generated_ocr_path, get_library, library_path
 from backend.deepseek import ModelResponse, ModelUnavailable
 from backend.schemas import AnalysisResult
 
@@ -28,8 +31,10 @@ class CompletenessApiTest(unittest.IsolatedAsyncioTestCase):
         root = Path(fixtures.enter_context(TemporaryDirectory()))
         manifest = self.write_library(root)
         fixtures.enter_context(patch.dict(os.environ, {"KANTKOD_LIBRARY": str(manifest)}))
-        for name in ("analyses", "analysis_results", "mock_results"):
+        for name in ("analyses", "mock_results"):
             fixtures.enter_context(patch.object(main, name, {}))
+        fixtures.enter_context(patch.object(main, "failed_analyses", set()))
+        fixtures.enter_context(patch("backend.main.pdf_page_count", return_value=3))
         get_library.cache_clear()
         self.addCleanup(get_library.cache_clear)
         self.page_count = fixtures.enter_context(
@@ -91,9 +96,11 @@ class CompletenessApiTest(unittest.IsolatedAsyncioTestCase):
     def write_json(path, value):
         path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
 
-    def request(self, path, *, dataset_id=None, query=b""):
-        method = "POST" if dataset_id is not None else "GET"
-        body = json.dumps({"dataset_id": dataset_id}).encode("utf-8") if method == "POST" else b""
+    def request(self, path, *, dataset_id=None, payload=None, query=b""):
+        if dataset_id is not None:
+            payload = {"dataset_id": dataset_id}
+        method = "POST" if payload is not None else "GET"
+        body = json.dumps(payload).encode("utf-8") if payload is not None else b""
         scope = {
             "type": "http",
             "asgi": {"version": "3.0", "spec_version": "2.4"},
@@ -127,8 +134,8 @@ class CompletenessApiTest(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(main.app(scope, receive, send))
         return task, received_body
 
-    async def exchange(self, path, *, dataset_id=None, query=b""):
-        task, response = self.request(path, dataset_id=dataset_id, query=query)
+    async def exchange(self, path, *, dataset_id=None, payload=None, query=b""):
+        task, response = self.request(path, dataset_id=dataset_id, payload=payload, query=query)
         await asyncio.wait_for(task, timeout=5)
         return response.result()
 
@@ -211,6 +218,62 @@ class CompletenessApiTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(row["found_page"])
             self.assertIn("страницах PDF 3", row["reason"])
         self.page_count.assert_called_once()
+
+    async def test_saved_result_is_shared_only_for_current_ocr(self):
+        case = create_case(CaseCreate(index="TEST-1", title="Учебное дело", retention="5 лет"))
+        other = create_case(CaseCreate(index="TEST-2", title="Контрольное дело", retention="5 лет"))
+        catalog = case_catalog()
+        assign(get_library()["incomplete"], catalog[case.id])
+        assign(get_library()["auto"], catalog[other.id])
+        document_url = "/api/v1/library/incomplete/completeness"
+        case_url = f"/api/v1/library/cases/{case.id}"
+        initial = await self.completed_result("incomplete")
+        # A new API process has no active runs or cached library documents.
+        main.analyses.clear()
+        get_library.cache_clear()
+        by_id = await self.exchange(f"{ANALYSES_URL}/{initial['analysis_id']}/result")
+        self.assertEqual(json.loads(by_id["body"]), initial)
+        review = await self.exchange(document_url)
+        self.assertEqual(json.loads(review["body"]), {
+            "result": initial, "stale": False, "total_pages": 3, "missing_pages": [3],
+        })
+        summary = await self.exchange(f"{case_url}/completeness")
+        self.assertEqual(json.loads(summary["body"])["incomplete"]["needs_review"], 2)
+
+        archive = await self.exchange(f"{case_url}/archive", payload={"checks": True})
+        self.assertEqual(archive["status"], 200)
+        with ZipFile(BytesIO(archive["body"])) as bundle:
+            inventory, = json.loads(bundle.read("inventory.json"))["cases"]
+            original, = inventory["documents"]
+            self.assertEqual((inventory["id"], original["id"]), (case.id, "incomplete"))
+            self.assertEqual(bundle.read(original["path"]), PDF_BYTES)
+            detail, = json.loads(bundle.read("case-details.json"))["documents"]
+            run, = detail["completeness"]["runs"]
+            self.assertEqual(run["result"]["analysis_id"], initial["analysis_id"])
+            self.assertEqual([row["status"] for row in run["result"]["checks"]], ["needs_review", "needs_review"])
+
+        # OCR now includes page 3 for the same, byte-identical PDF.
+        fresh_ocr = json.loads((library_path().parent / "complete.ocr.json").read_text(encoding="utf-8"))
+        output = generated_ocr_path("incomplete")
+        output.parent.mkdir()
+        self.write_json(output, fresh_ocr)
+        review = await self.exchange(document_url)
+        self.assertEqual(json.loads(review["body"]), {
+            "result": None, "stale": True, "total_pages": 3, "missing_pages": [],
+        })
+        summary = await self.exchange(f"{case_url}/completeness")
+        self.assertEqual(json.loads(summary["body"])["incomplete"]["state"], "stale")
+        options = await self.exchange(f"{case_url}/archive/options")
+        self.assertFalse(json.loads(options["body"])["checks"])
+
+        fresh = await self.completed_result("incomplete")
+        self.assertNotEqual(fresh["analysis_id"], initial["analysis_id"])
+        archive = await self.exchange(f"{case_url}/archive", payload={"checks": True})
+        with ZipFile(BytesIO(archive["body"])) as bundle:
+            detail, = json.loads(bundle.read("case-details.json"))["documents"]
+            run, = detail["completeness"]["runs"]
+            self.assertEqual(run["result"]["analysis_id"], fresh["analysis_id"])
+            self.assertEqual([row["status"] for row in run["result"]["checks"]], ["pass", "mismatch"])
 
     async def test_new_pdf_has_positive_proof_but_no_automatic_absence(self):
         result = await self.completed_result("auto")

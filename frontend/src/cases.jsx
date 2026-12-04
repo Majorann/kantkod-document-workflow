@@ -138,7 +138,8 @@ export function CaseEditor({ editor, cases, chats, onClose, onSaved }) {
         if (sharing) setSharing(false);
       }}>
       {sharing && <CaseShare caseId={editor.id} title={settings.data.title}
-        hasDocuments={!!cases.data?.find(({ id }) => id === editor.id)?.documents.length}
+        index={cases.data?.find(({ id }) => id === editor.id)?.index}
+        documentCount={cases.data?.find(({ id }) => id === editor.id)?.documents.length ?? 0}
         threads={chats.history.get(caseChatScope(editor.id)) ?? emptyThreads} onClose={() => setSharing(false)} />}
       <div hidden={sharing}>
         <h2 id="case-editor-title">{editor.id ? "Настройки дела" : "Новое дело"}</h2>
@@ -303,11 +304,15 @@ function CaseChat({ item, chats }) {
   );
 }
 
-export function Inventory({ cases, caseId, documentId, library, chats, onEdit }) {
+export function Inventory({ cases, caseId, documentId, library, chats, recognitionRevision, onEdit }) {
   const list = cases.data ?? [];
   const selected = list.find(({ id }) => id === caseId) ?? list[0];
   const hasDocuments = list.some((item) => item.documents.length > 0);
   const highlighted = useRef(null);
+  const [shareCaseId, setShareCaseId] = useState(null);
+  const reviewRevision = JSON.stringify([recognitionRevision, selected?.id, selected?.documents.map(({ id }) => id)]);
+  const reviews = useResource(selected?.documents.length
+    ? `${casesUrl}/${encodeURIComponent(selected.id)}/completeness` : null, reviewRevision);
 
   useEffect(() => {
     if (highlighted.current) {
@@ -316,14 +321,16 @@ export function Inventory({ cases, caseId, documentId, library, chats, onEdit })
     }
   }, [selected?.id, documentId]);
 
+  useEffect(() => setShareCaseId(null), [selected?.id]);
+
   return (
     <section>
       <header className="section-heading">
         <h1 tabIndex={-1}>Дела и опись</h1>
         {hasDocuments ? (
-          <a className="button primary" href={`${libraryUrl}/archive`} download>Скачать общий архив ZIP</a>
+          <a className="button secondary" href={`${libraryUrl}/archive`} download>Скачать общий архив ZIP</a>
         ) : (
-          <button type="button" className="button primary" disabled>Скачать общий архив ZIP</button>
+          <button type="button" className="button secondary" disabled>Скачать общий архив ZIP</button>
         )}
       </header>
       {cases.error && <RequestError message={cases.error} retry={cases.retry} />}
@@ -349,11 +356,18 @@ export function Inventory({ cases, caseId, documentId, library, chats, onEdit })
                 <h2>{selected.title}</h2>
                 <p className="meta-label">Срок хранения · {selected.retention}</p>
               </div>
-              <button type="button" className="button secondary" onClick={() => onEdit({ id: selected.id })}>
-                Настройки дела
-              </button>
+              <div className="case-actions">
+                <button type="button" className="button primary" onClick={() => setShareCaseId(selected.id)}>
+                  Скачать ZIP этого дела
+                </button>
+                <button type="button" className="button secondary" onClick={() => onEdit({ id: selected.id })}>
+                  Настройки дела
+                </button>
+              </div>
             </header>
             <CaseAttachments key={selected.id} item={selected} cases={cases} library={library} />
+            {reviews.error && selected.documents.length > 0 &&
+              <RequestError message={reviews.error} retry={reviews.retry} />}
             {selected.documents.length > 0 ? (
               <ul className="inventory-documents" aria-label="Подтверждённые документы">
                 {selected.documents.map((document) => {
@@ -368,6 +382,7 @@ export function Inventory({ cases, caseId, documentId, library, chats, onEdit })
                           {document.number && <span>№ {document.number}</span>}
                           {document.date && <DocumentDate date={document.date} />}
                         </div>
+                        <CaseReviewLink documentId={document.id} review={reviews.data?.[document.id]} />
                       </div>
                       <PdfLink className="text-link" href={document.pdf_url}>Открыть PDF</PdfLink>
                     </li>
@@ -378,8 +393,38 @@ export function Inventory({ cases, caseId, documentId, library, chats, onEdit })
           </section>
           <CaseChat key={selected.id} chats={chats} item={{ ...selected, documents: selected.documents.map((document) =>
             library.data?.find(({ id }) => id === document.id) ?? document) }} />
+          {shareCaseId === selected.id && <CaseArchiveDialog key={`archive/${selected.id}`} item={selected}
+            threads={chats.history.get(caseChatScope(selected.id)) ?? emptyThreads} onClose={() => setShareCaseId(null)} />}
         </>
       )}
     </section>
+  );
+}
+
+function CaseReviewLink({ documentId, review }) {
+  const statusLabels = { stale: "проверка устарела", not_checked: "проверка не запускалась" };
+  const label = review?.state === "completed" ? [
+    review.needs_review > 0 ? `на сверку: ${review.needs_review}` : "",
+    review.mismatch > 0 ? `отсутствуют: ${review.mismatch}` : "",
+  ].filter(Boolean).join(" · ") || "проверка завершена"
+    : statusLabels[review?.state];
+  return (
+    <a className="text-link case-review-link" href={`${documentUrl(documentId)}/completeness`}>
+      Комплектность{label && ` · ${label}`}
+    </a>
+  );
+}
+
+function CaseArchiveDialog({ item, threads, onClose }) {
+  const dialog = useRef(null);
+  useEffect(() => {
+    dialog.current.showModal();
+    dialog.current.querySelector("h2")?.focus();
+  }, []);
+  return (
+    <dialog className="surface case-editor" aria-labelledby="case-share-title" ref={dialog} onClose={onClose}>
+      <CaseShare caseId={item.id} title={item.title} index={item.index} documentCount={item.documents.length}
+        threads={threads} onClose={() => dialog.current.close()} />
+    </dialog>
   );
 }

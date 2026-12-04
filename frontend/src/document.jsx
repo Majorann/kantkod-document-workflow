@@ -5,7 +5,7 @@ import { DocumentChat } from "./document-chat.jsx";
 import { DocumentStatus } from "./document-status.jsx";
 import { Projects } from "./projects.jsx";
 import {
-  DocumentDate, documentUrl, libraryUrl, pdfPage, PdfLink, readJson, RequestError, SourceLink, useResource,
+  DocumentDate, documentUrl, libraryUrl, pdfPage, PdfLink, RequestError, SourceLink, useResource,
 } from "./ui.jsx";
 
 const tabs = [
@@ -96,8 +96,9 @@ function Relationships({ document, showPage }) {
   );
 }
 
-export function DocumentWorkspace({ document, documents, cases, recognition, rubricControls, chats, chatId, allowModel }) {
-  const [tab, setTab] = useState("chat");
+export function DocumentWorkspace({ document, documents, cases, recognition, rubricControls, chats, chatId, allowModel,
+  initialTab = "chat" }) {
+  const [tab, setTab] = useState(initialTab);
   const [openedSource, setOpenedSource] = useState(null);
   const [compact, setCompact] = useState(() => window.matchMedia(compactViewport).matches);
   const [startingRecognition, setStartingRecognition] = useState(false);
@@ -201,7 +202,8 @@ export function DocumentWorkspace({ document, documents, cases, recognition, rub
           </div>
           <div className="tab-content" role="tabpanel" id="panel-completeness" aria-labelledby="tab-completeness"
             hidden={tab !== "completeness"}>
-            <Completeness document={document} readJson={readJson} allowModel={allowModel} showPage={showPage} />
+            <Completeness document={document} allowModel={allowModel} showPage={showPage} recognition={recognition}
+              active={tab === "completeness"} />
           </div>
           <div className="tab-content" role="tabpanel" id="panel-projects" aria-labelledby="tab-projects"
             hidden={tab !== "projects"}>

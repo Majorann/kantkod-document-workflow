@@ -13,7 +13,7 @@ export function DocumentStatus({ document, compact = false }) {
 
   const counts = status === "not_indexed"
     ? ""
-    : `Страниц с текстом: ${document.indexed_pages.length} из ${document.ocr_processed_pages} обработанных`;
+    : `Страниц с текстом: ${document.indexed_pages.length}`;
   const description = counts ? `${details.label}. ${counts}` : details.label;
 
   return (

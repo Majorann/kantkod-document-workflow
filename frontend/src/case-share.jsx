@@ -5,8 +5,8 @@ import { libraryUrl, RequestError, useResource } from "./ui.jsx";
 const archiveOptions = [
   ["ocr", "Распознанный текст (OCR)", "В деле нет сохранённого распознанного текста."],
   ["relationships", "Связи между документами", "Нет данных о связях внутри дела."],
-  ["checks", "Результаты проверок и замечания", "Для текущих PDF нет сохранённых результатов проверок или замечаний."],
 ];
+const checksLabel = "Результаты проверок и замечания";
 const chatDate = new Intl.DateTimeFormat("ru-RU");
 
 function transcriptText({ turns }) {
@@ -35,7 +35,7 @@ function ArchiveOption({ label, reason, checked, disabled, onChange }) {
   );
 }
 
-export function CaseShare({ caseId, title, hasDocuments, threads, onClose }) {
+export function CaseShare({ caseId, title, index, documentCount, threads, onClose }) {
   const endpoint = `${libraryUrl}/cases/${encodeURIComponent(caseId)}/archive`;
   const availability = useResource(`${endpoint}/options`);
   const [transcripts] = useState(() => threads.filter(({ turns }) => turns.length).map((thread) => ({
@@ -98,14 +98,19 @@ export function CaseShare({ caseId, title, hasDocuments, threads, onClose }) {
   return (
     <div className="case-share">
       <h2 id="case-share-title" ref={heading} tabIndex={-1}>Поделиться</h2>
-      <p>{hasDocuments ? "В архив войдут оригиналы PDF и опись дела" : "В архив войдёт опись дела"} «{title}».
-        {!hasDocuments && " В деле пока нет PDF."}</p>
+      <p>Дело {index && `${index} · `}«{title}».<br />В архиве — опись и PDF ({documentCount}).</p>
+      {availability.error && <RequestError message="Не удалось проверить наличие дополнительных данных."
+        retry={availability.retry} />}
+      {!availability.data && !availability.error && <p className="muted" role="status">Проверяю наличие данных…</p>}
+      <ArchiveOption label={checksLabel} checked={options.checks} disabled={pending || !availability.data}
+        reason={availability.data?.checks === false ? "Для текущих PDF нет актуальных результатов проверок." : undefined}
+        onChange={(event) => {
+          const checked = event.target.checked;
+          setOptions((current) => ({ ...current, checks: checked }));
+        }} />
       <details>
         <summary>Что ещё включить</summary>
         <div className="case-share-options">
-          {availability.error && <RequestError message="Не удалось проверить наличие дополнительных данных."
-            retry={availability.retry} />}
-          {!availability.data && !availability.error && <p className="muted" role="status">Проверяю наличие данных…</p>}
           {archiveOptions.map(([key, label, emptyReason]) => (
             <ArchiveOption key={key} label={label} checked={options[key]} disabled={pending || !availability.data}
               reason={availability.data?.[key] === false ? emptyReason : undefined} onChange={(event) => {
