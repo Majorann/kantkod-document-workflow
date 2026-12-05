@@ -64,6 +64,11 @@ class ChatReply(StrictModel):
     text: str
 
 
+class ChatTitleRequest(StrictModel):
+    text: str = Field(min_length=1, max_length=4000)
+    approved: StrictBool
+
+
 def store_or_error(call, *args, **kwargs):
     try:
         return call(*args, **kwargs)
@@ -139,6 +144,19 @@ def create_router(upload_pdf):
             return ChatReply(text=deepseek.request_chat([message.model_dump() for message in request.messages]))
         except MODEL_ERRORS:
             raise HTTPException(502, "DeepSeek не вернул полный ответ. Повторите запрос.") from None
+
+    @api.post("/chat/title")
+    def chat_title(request: ChatTitleRequest) -> ChatReply:
+        if not request.approved:
+            raise HTTPException(403, "Подтвердите отправку сообщения в DeepSeek.")
+        if not request.text.strip():
+            raise HTTPException(422, "Сообщение не должно быть пустым.")
+        if not deepseek.live_available():
+            raise HTTPException(503, MODEL_REASON)
+        try:
+            return ChatReply(text=deepseek.request_chat_title(request.text))
+        except MODEL_ERRORS:
+            raise HTTPException(502, "DeepSeek не сформировал название чата.") from None
 
     @api.post("/attachments")
     def attachments(request: AttachmentsRequest) -> list[Attachment]:

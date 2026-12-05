@@ -7,6 +7,7 @@ export const isFinalRun = ({ state }) => finalStates.has(state);
 export { searchLibrary } from "./http.js";
 
 export const sendChat = (messages) => sendJson(api + "/chat", "POST", { messages, approved: true });
+export const generateChatTitle = (text) => sendJson(api + "/chat/title", "POST", { text, approved: true });
 export const loadCatalog = () => readJson(`${api}/catalog`);
 export const loadCustom = () => readJson(api + "/custom");
 export const saveScenario = (draft) => sendJson(api + "/custom", "POST", draft);

@@ -1,5 +1,5 @@
 import { $, button, el, icon, fileIcon, reduced } from "./dokozavr-dom.js";
-import { attachmentUrl } from "./dokozavr-api.js";
+import { attachmentUrl, generateChatTitle } from "./dokozavr-api.js";
 
 const messagePrefix = 'dinocube.message.v1.';
 const activeKey = 'dinocube.active.v1';
@@ -45,6 +45,7 @@ export function createChatHistory({
   }
 
   function addMessage(text, role, title = '', color = '', extra = {}) {
+    const firstUserMessage = role === 'user' && text.trim() && ![...entries.values()].some((item) => item.room === room && item.role === 'user');
     const at = Math.max(Date.now(), latestThreadMessageAt + 1);
     const message = { text, role, title, color, ...extra, room, at, messageId: uid() };
     const key = messagePrefix + message.messageId;
@@ -62,7 +63,30 @@ export function createChatHistory({
     scrollToLatest();
     if ($('history').classList.contains('open')) renderRooms();
     if ($('filesPanel').classList.contains('open')) renderFiles();
+    if (firstUserMessage && text.length <= 4000 && !extra.attachments?.length && window.confirm(
+      'Сформировать название чата с помощью DeepSeek? Для этого будет отправлен текст первого сообщения:\n\n' + text,
+    )) {
+      void nameRoom(key, message);
+    }
     return key;
+  }
+
+  async function nameRoom(key, original) {
+    try {
+      const result = await generateChatTitle(original.text);
+      const title = typeof result.text === 'string' ? result.text.trim().slice(0, 80) : '';
+      if (!title || !entries.has(key)) return;
+      const stored = localStorage.getItem(key);
+      if (!stored) return;
+      const current = JSON.parse(stored);
+      if (current.room !== original.room || current.roomTitle) return;
+      const updated = { ...current, roomTitle: title };
+      localStorage.setItem(key, JSON.stringify(updated));
+      entries.set(key, updated);
+      if ($('history').classList.contains('open')) renderRooms();
+    } catch {
+      // The first message remains the title if the model or storage is unavailable.
+    }
   }
 
   function updateCheck(key, changes) {
@@ -146,7 +170,7 @@ export function createChatHistory({
     const rooms = new Map();
     for (const message of [...entries.values()].sort((a, b) => a.at - b.at)) {
       const first = rooms.get(message.room);
-      rooms.set(message.room, { title: first?.title || message.text || message.attachments?.[0]?.title || 'Чат', at: message.at, scenario: first?.scenario || (message.role === 'user' ? message.title : ''), hasFiles: first?.hasFiles || !!message.attachments?.length, pending: (first?.pending || 0) + Number(!!message.pendingCheck) });
+      rooms.set(message.room, { title: message.roomTitle || first?.title || message.text || message.attachments?.[0]?.title || 'Чат', at: message.at, scenario: first?.scenario || (message.role === 'user' ? message.title : ''), hasFiles: first?.hasFiles || !!message.attachments?.length, pending: (first?.pending || 0) + Number(!!message.pendingCheck) });
     }
     const ordered = [...rooms].sort((a, b) => b[1].at - a[1].at);
     $('rooms').replaceChildren(...ordered.map(([id, item]) => {
