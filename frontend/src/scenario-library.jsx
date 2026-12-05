@@ -94,7 +94,7 @@ export function scenarioInputIssue(scenario, documents, catalog, consent, { chec
       return "Для «" + operation.title + "» прикрепите " + wordList(operation.formats) + ".";
     }
     if (count > operation.max_documents) return "Для «" + operation.title + "» выберите через @ один PDF.";
-    if (operation.ai === "required" && checkConsent && !consent) return "Подтвердите передачу текста текущей версии PDF в DeepSeek.";
+    if (operation.ai === "required" && checkConsent && !consent) return "Подтвердите передачу текста текущей версии PDF в ИИ Ассистент.";
   }
   return "";
 }
@@ -104,12 +104,12 @@ function ScenarioDetails({ scenario, catalog }) {
     ...operation, definition: catalog.operations.find(({ id }) => id === operation.id),
   }));
   const ai = operations.some(({ definition }) => definition?.ai === "required")
-    ? "Требуются DeepSeek и интернет. Передача текста требует отдельного согласия."
+    ? "Для проверки текст документа передаётся ИИ Ассистенту через интернет."
     : operations.some(({ definition }) => definition?.ai === "optional")
       ? scenario.id === "search"
-        ? "Поиск по файлам и библиотеке работает локально. После подтверждения публичного запроса DeepSeek сам решает, нужны ли открытые источники."
-        : "Работает локально. DeepSeek и интернет нужны только для дополнения ответа с отдельного согласия."
-      : "Локально, без DeepSeek и интернета.";
+        ? "Поиск по файлам и библиотеке работает локально. После подтверждения публичного запроса ИИ Ассистент сам решает, нужны ли открытые источники."
+        : "Работает локально. Для дополнения ответа выдержки передаются ИИ Ассистенту через интернет."
+      : "Локально, без ИИ Ассистент и интернета.";
   const sections = ["Что нужно на входе", "Какие проверки выполняются", "Что будет на выходе"];
   return <div className="scenario-detail-content">
     <dl>

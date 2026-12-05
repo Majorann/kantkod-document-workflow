@@ -3,6 +3,7 @@ import { attachmentUrl, generateChatTitle } from "./dokozavr-api.js";
 
 const messagePrefix = 'dinocube.message.v1.';
 const activeKey = 'dinocube.active.v1';
+const pinnedKey = 'dinocube.pinned-rooms.v1';
 const messagePageSize = 30;
 const historyDate = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
@@ -22,6 +23,7 @@ export function createChatHistory({
   let visibleMessageCount = 0;
   let latestThreadMessageAt = -Infinity;
   let clearingChat = false;
+  let pinned = new Set();
 
   function ingest(key, raw) {
     try {
@@ -36,6 +38,10 @@ export function createChatHistory({
 
   try {
     room = sessionStorage.getItem(activeKey) || room;
+    try {
+      const savedPins = JSON.parse(localStorage.getItem(pinnedKey) || '[]');
+      if (Array.isArray(savedPins)) pinned = new Set(savedPins.filter((id) => typeof id === 'string'));
+    } catch { /* Ignore damaged pin metadata without losing chat history. */ }
     for (let index = 0; index < localStorage.length; index += 1) {
       const key = localStorage.key(index);
       if (key?.startsWith(messagePrefix)) ingest(key, localStorage.getItem(key));
@@ -63,7 +69,7 @@ export function createChatHistory({
     scrollToLatest();
     if ($('history').classList.contains('open')) renderRooms();
     if ($('filesPanel').classList.contains('open')) renderFiles();
-    if (firstUserMessage && text.length <= 4000 && !extra.attachments?.length && window.confirm(
+    if (firstUserMessage && text.length <= 4000 && !extra.attachments?.length && !extra.skipModelTitle && window.confirm(
       'Сформировать название чата с помощью DeepSeek? Для этого будет отправлен текст первого сообщения:\n\n' + text,
     )) {
       void nameRoom(key, message);
@@ -172,17 +178,89 @@ export function createChatHistory({
       const first = rooms.get(message.room);
       rooms.set(message.room, { title: message.roomTitle || first?.title || message.text || message.attachments?.[0]?.title || 'Чат', at: message.at, scenario: first?.scenario || (message.role === 'user' ? message.title : ''), hasFiles: first?.hasFiles || !!message.attachments?.length, pending: (first?.pending || 0) + Number(!!message.pendingCheck) });
     }
-    const ordered = [...rooms].sort((a, b) => b[1].at - a[1].at);
+    const ordered = [...rooms].sort((a, b) => Number(pinned.has(b[0])) - Number(pinned.has(a[0])) || b[1].at - a[1].at);
     $('rooms').replaceChildren(...ordered.map(([id, item]) => {
-      const row = button(item.title.slice(0, 82), () => switchRoom(id));
+      const row = el('div', undefined, 'room-row');
+      const open = button(item.title.slice(0, 82), () => switchRoom(id), 'room-open');
       const meta = el('small', undefined, 'room-meta');
       if (item.hasFiles) { const mark = icon('clip'); mark.setAttribute('aria-label', 'Есть вложения'); mark.removeAttribute('aria-hidden'); meta.append(mark); }
       meta.append(document.createTextNode([item.scenario, item.pending && `В ожидании или работе: ${item.pending}`, historyDate.format(new Date(item.at))].filter(Boolean).join(' · ')));
-      row.append(meta);
-      row.setAttribute('aria-current', room === id);
+      open.append(meta);
+      open.setAttribute('aria-current', room === id);
+      const actions = el('div', undefined, 'room-actions');
+      const rename = button('', () => renameRoom(id, item), 'room-rename');
+      rename.append(icon('pen'));
+      rename.title = 'Переименовать';
+      rename.setAttribute('aria-label', 'Переименовать чат: ' + item.title);
+      const pin = button('', () => togglePin(id), 'room-pin');
+      pin.append(icon('pin'));
+      pin.title = pinned.has(id) ? 'Открепить' : 'Закрепить';
+      pin.setAttribute('aria-label', (pinned.has(id) ? 'Открепить чат: ' : 'Закрепить чат: ') + item.title);
+      pin.setAttribute('aria-pressed', String(pinned.has(id)));
+      const remove = button('', () => deleteRoom(id, item), 'room-delete');
+      remove.append(icon('trash'));
+      remove.title = 'Удалить';
+      remove.setAttribute('aria-label', 'Удалить чат: ' + item.title);
+      actions.append(rename, pin, remove);
+      row.append(open, actions);
       return row;
     }));
     if (!rooms.size) $('rooms').textContent = 'Пока нет сохранённых чатов.';
+  }
+
+  function renameRoom(id, item) {
+    const value = window.prompt('Название чата (до 80 символов):', item.title);
+    if (value === null) return;
+    const title = value.trim().replace(/\s+/gu, ' ');
+    if (!title || title.length > 80) {
+      notice('Введите название от 1 до 80 символов.');
+      return;
+    }
+    const messages = [...entries].filter(([, message]) => message.room === id).sort((a, b) => a[1].at - b[1].at);
+    const target = messages.find(([, message]) => message.roomTitle)
+      || messages.find(([, message]) => message.role === 'user') || messages[0];
+    if (!target) return;
+    const [key, message] = target;
+    const updated = { ...message, roomTitle: title };
+    try { localStorage.setItem(key, JSON.stringify(updated)); }
+    catch { notice('Не удалось сохранить название чата.'); return; }
+    entries.set(key, updated);
+    renderRooms();
+  }
+
+  function savePins() {
+    try { localStorage.setItem(pinnedKey, JSON.stringify([...pinned])); }
+    catch { notice('Не удалось сохранить закрепление чата.'); }
+  }
+
+  function togglePin(id) {
+    if (pinned.has(id)) pinned.delete(id); else pinned.add(id);
+    savePins();
+    renderRooms();
+  }
+
+  function deleteRoom(id, item) {
+    if (isBusy() || item.pending) { notice('Дождитесь завершения операции перед удалением чата.'); return; }
+    if (!window.confirm('Удалить чат «' + item.title.slice(0, 82) + '»?')) return;
+    for (const [key, message] of entries) {
+      if (message.room !== id) continue;
+      try { localStorage.removeItem(key); }
+      catch { notice('Не удалось удалить чат из хранилища браузера.'); return; }
+      entries.delete(key);
+    }
+    drafts.delete(id);
+    if (pinned.delete(id)) savePins();
+    if (id === room) {
+      beforeNewChat();
+      room = uid();
+      visibleMessageCount = 0;
+      try { sessionStorage.setItem(activeKey, room); } catch {}
+      restoreDraft(undefined);
+      renderThread();
+      onRoomChanged();
+    }
+    renderRooms();
+    if ($('filesPanel').classList.contains('open')) renderFiles();
   }
 
 
@@ -289,8 +367,14 @@ export function createChatHistory({
     onRoomChanged();
   }
   window.addEventListener('storage', (event) => {
-    if (event.key === null) {
+    if (event.key === pinnedKey) {
+      try {
+        const values = JSON.parse(event.newValue || '[]');
+        pinned = new Set(Array.isArray(values) ? values.filter((id) => typeof id === 'string') : []);
+      } catch { pinned = new Set(); }
+    } else if (event.key === null) {
       entries.clear();
+      pinned.clear();
       renderThread();
     } else if (event.key.startsWith(messagePrefix)) {
       const previousRoom = entries.get(event.key)?.room;

@@ -22,7 +22,7 @@ from ..schemas import Check, Evidence, Position
 ACT = "act"
 UNNUMBERED = "unnumbered"
 Designation = Union[int, Literal["unnumbered"]]
-NUMBER_SIGN = r"(?:№|\.?\s*[nmнму]\s*2)"
+NUMBER_SIGN = r"(?:№|\.?\s*[nmнму]\s*2|[nн][qоo])"
 ACT_NUMBER = re.compile(rf"{NUMBER_SIGN}\s*([\w/-]+)", re.I)
 ACT_DATE_BEFORE_NUMBER = re.compile(rf"\bот\s+{DATE.pattern}\s*(?:г(?:ода)?\.?\s*)?\Z", re.I)
 ACT_DATE_AFTER_NUMBER = re.compile(rf"\s+от\s+{DATE.pattern}", re.I)

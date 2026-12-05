@@ -126,6 +126,40 @@ class ScenarioApiTest(unittest.TestCase):
     def upload(self, filename, data):
         return self.json("POST", "/documents", 201, params={"filename": filename}, content=data)
 
+    def test_routes_without_tags_and_keeps_model_opt_in(self):
+        examples = {
+            "В какой срок нужно ответить?": "search",
+            "Кратко расскажи, что важного в документах": "summary",
+            "Какие сроки указаны и что нужно сверить?": "consultation",
+            "Какие бумаги забыли приложить?": "package",
+            "Нужно ли обновить инструкцию после изменения срока в новой редакции?": "change_impact",
+            "Вычитай документ": "spelling",
+            "Проверь документ целиком на противоречия и ошибки": "full_ai",
+        }
+        for query, operation in examples.items():
+            with self.subTest(operation=operation):
+                result = self.json("POST", "/route", json={"query": query, "formats": ["pdf"]})
+                self.assertEqual(result, {"scenario_id": operation, "method": "local", "uncertain": False})
+
+        payload = {"query": "Расскажи самое важное", "formats": ["pdf"]}
+        env = {"DEEPSEEK_MODE": "live", "DEEPSEEK_DATA_TRANSFER_APPROVED": "true", "DEEPSEEK_API_KEY": "test-key"}
+        reply = deepseek.ModelResponse(mock=False, data={"scenario_id": "summary"})
+        with patch.dict(os.environ, env), patch("backend.deepseek.request_scenario_draft", return_value=reply) as provider:
+            local = self.json("POST", "/route", json=payload)
+            self.assertTrue(local["uncertain"])
+            provider.assert_not_called()
+            routed = self.json("POST", "/route", json={**payload, "approved": True})
+            self.assertEqual(routed, {"scenario_id": "summary", "method": "deepseek", "uncertain": False})
+            self.assertEqual(provider.call_args.args[0], payload["query"])
+            self.assertTrue(all(entry["examples"] for entry in provider.call_args.args[1]))
+
+    def test_questions_without_attachments_do_not_search_library(self):
+        examples = ("Отличия 44 фз и второй", "Что такое открытый конкурс?", "№ 655", "Найди приказ № 482")
+        for query in examples:
+            with self.subTest(query=query):
+                result = self.json("POST", "/route", json={"query": query, "formats": []})
+                self.assertEqual(result, {"scenario_id": "chat", "method": "local", "uncertain": False})
+
     def test_chat_requires_consent_and_sends_only_messages(self):
         messages = [{"role": "user", "content": "Назови число после четырёх."}]
         env = {

@@ -44,8 +44,8 @@ function SourceCard({ source, onSendToModel }) {
         </a>
         {onSendToModel && source.quote.length <= 1200 && (
           <button type="button" className="scenario-source-model" onClick={() => onSendToModel([source.id])}
-            title="Передать DeepSeek эту выдержку и текущий запрос">
-            Отправить выдержку в DeepSeek
+            title="Передать ИИ Ассистент эту выдержку и текущий запрос">
+            Отправить выдержку в ИИ Ассистент
           </button>
         )}
       </div>
@@ -159,7 +159,7 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
           {result && turn.scenario !== "change_impact" && (
             <>
               {result.ai.some(({ state }) => state === "completed" || state === "partial") && (
-                <small className="scenario-ai-label">С участием DeepSeek</small>
+                <small className="scenario-ai-label">С участием ИИ Ассистент</small>
               )}
               {hasConsultation && <div className="scenario-consultation-answer">
                 <ReactMarkdown skipHtml components={{
@@ -179,8 +179,8 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
                </div>}
               {summaryExcerpts.length > 0 && (
                 <details className="scenario-details scenario-summary-consent">
-                  <summary>{turn.summaryFormat === "tasks" ? "Заполнить таблицу с DeepSeek" : "Сводка с DeepSeek"}</summary>
-                  <p>DeepSeek получит текст запроса и выдержки из списка.</p>
+                  <summary>{turn.summaryFormat === "tasks" ? "Заполнить таблицу с ИИ Ассистентом" : "Сводка с ИИ Ассистентом"}</summary>
+                  <p>ИИ Ассистент получит текст запроса и выдержки из списка.</p>
                   <ul>{summaryExcerpts.map((source) => (
                     <li key={source.id}><strong>{source.title}</strong><blockquote>{source.quote}</blockquote></li>
                   ))}</ul>

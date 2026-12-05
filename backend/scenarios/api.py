@@ -30,6 +30,7 @@ from .plain_files import (
     IMAGE_MAGIC, IMAGE_TYPES, MAX_TEXT_BYTES, TEXT_TYPES, TextFileError, make_image_reading,
     read_cloud_lines, read_text_file, recognize_locally, save_image_result,
 )
+from .routing import RoutingRequest, RoutingResult, choose_scenario
 
 MENTION = re.compile(r"@\{([a-zA-Z0-9_-]{1,128})\}")
 UNBOUND_AT = re.compile(r"(?<![\w@])@")
@@ -131,6 +132,10 @@ def create_router(upload_pdf):
     @api.get("/catalog")
     def get_catalog() -> Catalog:
         return catalog()
+
+    @api.post("/route")
+    def route(request: RoutingRequest) -> RoutingResult:
+        return choose_scenario(request)
 
     @api.post("/chat")
     def chat(request: ChatRequest) -> ChatReply:

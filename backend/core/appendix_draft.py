@@ -16,13 +16,16 @@ from .ocr import DocumentOcr, Fragment
 
 HEADING_START = re.compile(r"^\s*приложение\b(?!\s*:)", re.I)
 HEADING_PREFIX = re.compile(r"^\s*[пг]рилож", re.I)
+PAGE_MARK = re.compile(r"^\s*(?:\d+(?:\s*/\s*\d+)?|СИНТЕТИЧЕСКИЙ ПРИМЕР(?:\s+\d+\s*/\s*\d+)?)\s*$", re.I)
+ORDER_TITLE = re.compile(r"^\s*порядок\s+(?P<name>[а-яё][а-яё -]{3,110})\s*$", re.I)
 REFERENCE_CUE = re.compile(rf"\bприложени(?:ю|и|е|я|ем)\s*{NUMBER_SIGN}", re.I)
 MORE_NUMBERS = re.compile(
     rf"\s*(?:(?:[,–—-]|\bи(?:ли)?\b)\s*(?:{NUMBER_SIGN})?|;\s*{NUMBER_SIGN})\s*\d",
     re.I,
 )
 PARENT_CUE = re.compile(r"\s*к\s+\S", re.I)
-ACT_TITLE = re.compile(r"^\s*постановление\b", re.I | re.M)
+THIS_ACT_REFERENCE = re.compile(rf"(?:{TO_ACT.pattern}|к настоящему постановлению)(?=\s*[.)]|\s*\Z)", re.I)
+ACT_TITLE = re.compile(r"^\s*(?:учебное\s+)?постановление\b", re.I | re.M)
 OPENING_NUMBER = re.compile(
     rf"\s*(?:(?:от\s+)?(?:\d{{1,2}}\s+[а-яё]+\s+\d{{4}}|\d{{1,2}}\.\d{{1,2}}\.\d{{4}})"
     rf"\s*(?:г\.\s*)?)?{NUMBER_SIGN}\s*([0-9][\w/-]*)\b", re.I,
@@ -38,8 +41,9 @@ class HeadingDraft:
 
 
 def heading_at_page_start(fragments: list[Fragment]) -> Optional[HeadingDraft]:
-    # The first fragment can be a printed page number.
-    start = int(bool(fragments and fragments[0].text.strip().isdecimal()))
+    start = 0
+    while start < min(3, len(fragments)) and PAGE_MARK.fullmatch(fragments[start].text):
+        start += 1
     nearby = fragments[start:start + 5]
     if not nearby:
         return None
@@ -112,6 +116,9 @@ def references_on_page(fragments: list[Fragment], parent_id: Optional[str]) -> l
                 end += len(tail) - len(suffix) + qualifier.end()
                 if parent_id != ACT:
                     parent = parent_id
+            elif parent_id == ACT and (act := THIS_ACT_REFERENCE.match(suffix)):
+                parent = ACT
+                end += len(tail) - len(suffix) + act.end()
             elif parent_id == ACT and not PARENT_CUE.match(suffix):
                 parent = ACT
         elif not cues and len(unnumbered) == 1:
@@ -180,7 +187,14 @@ def prepare_draft(document: DocumentOcr, act_number: Optional[str] = None) -> Re
                     parent = active_section
             else:
                 active_section = None
-            headings.append(Mark(fragment_ids=heading_ids, parent_id=parent))
+            marker = None
+            if parent == ACT and active_section == heading_ids[0]:
+                first_body = next((i + 1 for i, part in enumerate(fragments)
+                                   if part.fragment_id == heading_ids[-1]), len(fragments))
+                if first_body < len(fragments) and (title := ORDER_TITLE.fullmatch(fragments[first_body].text)):
+                    marker = title["name"].strip()
+                    heading_ids.append(fragments[first_body].fragment_id)
+            headings.append(Mark(fragment_ids=heading_ids, parent_id=parent, section_marker=marker))
             heading_ids_set = set(heading_ids)
             fragments = [fragment for fragment in fragments if fragment.fragment_id not in heading_ids_set]
         references.extend(references_on_page(fragments, active_section))

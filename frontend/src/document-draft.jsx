@@ -5,7 +5,6 @@ import { RequestError } from "./ui.jsx";
 
 export const documentDraftApi = "/api/v1/scenarios/document-drafts";
 const accept = ".pdf,.docx,.xlsx,.txt,.md,.png,.jpg,.jpeg";
-const roleLabel = { reference: "К инструкции", input: "Данные для заполнения", brief: "Задание" };
 const fieldLabel = {
   title: "Заголовок", basis: "Основание", points: "Пункт", "signer.name": "Имя подписанта",
   "signer.position": "Должность", date: "Дата", number: "Регистрационный номер",
@@ -66,7 +65,6 @@ export function DocumentDraft({ template, profile, draft, onSaved, onDraft }) {
   const [title, setTitle] = useState(profile?.title ?? "");
   const [instruction, setInstruction] = useState(profile?.instruction ?? "");
   const [references, setReferences] = useState(profile?.references ?? []);
-  const [preview, setPreview] = useState(null);
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
@@ -102,7 +100,6 @@ export function DocumentDraft({ template, profile, draft, onSaved, onDraft }) {
   }
 
   async function showPreview() {
-    setPreview(null);
     const pdfs = inputs.filter(({ waitForOcr }) => waitForOcr);
     let ready = inputs;
     if (pdfs.length) {
@@ -117,12 +114,17 @@ export function DocumentDraft({ template, profile, draft, onSaved, onDraft }) {
       if (ready.some(({ version }) => !version)) throw new Error("Версия PDF недоступна. Прикрепите файл заново.");
       setInputs(ready);
     }
-    setPreview(await sendJson(documentDraftApi + "/preview", "POST", { ...request, inputs: draftInputs(ready) }));
+    const prepared = await sendJson(documentDraftApi + "/preview", "POST", { ...request, inputs: draftInputs(ready) });
+    setBusy("Заполняю черновик…");
+    const generated = await sendJson(documentDraftApi + "/generate", "POST", {
+      ...request, inputs: draftInputs(ready), fingerprint: prepared.fingerprint, approved: true,
+    });
+    setResult({ fields: generated.fields, passages: prepared.passages });
+    onDraft(generated.fields);
   }
 
   function addFiles(files, current, setFiles) {
     if (!files.length) return;
-    setPreview(null);
     perform("Загружаю файлы…", async () => {
       if (files.length + current.length > 4) throw new Error("В каждую группу можно прикрепить до четырёх файлов.");
       const results = await Promise.allSettled(files.map(upload));
@@ -164,12 +166,11 @@ export function DocumentDraft({ template, profile, draft, onSaved, onDraft }) {
       <label>Инструкция для повторных запусков
         <textarea rows={3} maxLength={1800} value={instruction} onChange={(event) => {
           setInstruction(event.target.value);
-          setPreview(null);
-        }} />
+              }} />
       </label>
       <FileGroup title="Файлы к инструкции" files={references}
         onUpload={(files) => addFiles(files, references, setReferences)}
-        onRemove={(id) => { setReferences(references.filter((file) => file.id !== id)); setPreview(null); }} />
+        onRemove={(id) => { setReferences(references.filter((file) => file.id !== id)); }} />
       <div className="draft-save">
         <label>Название сценария
           <input value={title} maxLength={100} onChange={(event) => setTitle(event.target.value)} />
@@ -179,38 +180,15 @@ export function DocumentDraft({ template, profile, draft, onSaved, onDraft }) {
       <label>Задание для этого документа
         <textarea rows={3} maxLength={1000} value={brief} onChange={(event) => {
           setBrief(event.target.value);
-          setPreview(null);
-        }} />
+              }} />
       </label>
       {brief.length > 1000 && <p role="status">Сократите задание до 1000 символов.</p>}
       <FileGroup title="Файлы с данными для заполнения" files={inputs}
         onUpload={(files) => addFiles(files, inputs, setInputs)}
-        onRemove={(id) => { setInputs(inputs.filter((file) => file.id !== id)); setPreview(null); }} />
+        onRemove={(id) => { setInputs(inputs.filter((file) => file.id !== id)); }} />
       <button type="button" className="button primary"
         disabled={brief.length > 1000 || (!brief.trim() && !inputs.length && !references.length)}
-        onClick={() => perform("Готовлю выдержки…", showPreview)}>Показать данные для DeepSeek</button>
-      {preview && <section className="draft-transfer" aria-labelledby="draft-transfer-heading">
-        <h3 id="draft-transfer-heading">Данные для отправки в DeepSeek</h3>
-        {preview.instruction && <p className="draft-quote">{preview.instruction}</p>}
-        {preview.limits.map((limit, index) => <p key={index}>{limit}</p>)}
-        <ul className="draft-passages" tabIndex={0} aria-label="Выдержки для отправки">
-          {preview.passages.map((item) => <li key={item.id}>
-            <strong>{roleLabel[item.role]} · {item.title}</strong>
-            <blockquote className="draft-quote">{item.text}</blockquote>
-          </li>)}
-        </ul>
-        <div className="draft-actions">
-          <button type="button" className="button secondary" onClick={() => setPreview(null)}>Отмена</button>
-          <button type="button" className="button primary" onClick={() => perform("Заполняю черновик…", async () => {
-            const draft = await sendJson(documentDraftApi + "/generate", "POST", {
-              ...request, fingerprint: preview.fingerprint, approved: true,
-            });
-            setResult({ fields: draft.fields, passages: preview.passages });
-            setPreview(null);
-            onDraft(draft.fields);
-          })}>Подтвердить отправку и заполнить бланк</button>
-        </div>
-      </section>}
+        onClick={() => perform("Готовлю выдержки…", showPreview)}>Заполнить бланк</button>
     </fieldset>
     {busy && <p role="status">{busy}</p>}
     {message && <p role="status">{message}</p>}

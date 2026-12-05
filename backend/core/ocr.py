@@ -123,7 +123,17 @@ def recognize_image(path: Path, format: str) -> list[str]:
         return recognize_images(directory, [1], None)[0].lines
 
 
-def recognize_pdf(pdf: Path, page_numbers: list[int], cancel: Optional[Event] = None) -> DocumentOcr:
+def pdf_digest(pdf: Path, cancel: Optional[Event] = None) -> str:
+    source_hash = hashlib.sha256()
+    with pdf.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            check_interrupted(cancel)
+            source_hash.update(chunk)
+    return source_hash.hexdigest()
+
+
+def recognize_pdf(pdf: Path, page_numbers: list[int], cancel: Optional[Event] = None, *,
+                  digest: Optional[str] = None) -> DocumentOcr:
     if pdf.suffix.lower() != ".pdf" or not pdf.is_file():
         raise ValueError(f"Файл PDF не найден: {pdf}")
     if not page_numbers or min(page_numbers) < 1:
@@ -134,12 +144,7 @@ def recognize_pdf(pdf: Path, page_numbers: list[int], cancel: Optional[Event] = 
     if not poppler or not powershell:
         raise RuntimeError("Для OCR нужны pdftoppm (Poppler) и Windows PowerShell.")
 
-    source_hash = hashlib.sha256()
-    with pdf.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            check_interrupted(cancel)
-            source_hash.update(chunk)
-    digest = source_hash.hexdigest()
+    digest = digest or pdf_digest(pdf, cancel)
 
     requested = sorted(set(page_numbers))
     source_path = str(pdf.resolve())
@@ -160,22 +165,15 @@ def recognize_pdf(pdf: Path, page_numbers: list[int], cancel: Optional[Event] = 
 
         recognized = recognize_images(directory, requested, cancel)
 
-    pages = [
-        Page(
-            number=page.number,
-            fragments=[
-                Fragment(
-                    fragment_id=f"{digest[:16]}:p{page.number}:l{line}",
-                    line=line,
-                    text=text,
-                )
-                for line, text in enumerate(page.lines, start=1)
-                if text.strip()
-            ],
-        )
-        for page in recognized
-    ]
+    pages = [page_from_lines(digest, page.number, page.lines) for page in recognized]
     return DocumentOcr(source=pdf.name, sha256=digest, pages=pages)
+
+
+def page_from_lines(digest: str, page: int, lines: list[str]) -> Page:
+    return Page(number=page, fragments=[
+        Fragment(fragment_id=f"{digest[:16]}:p{page}:l{line}", line=line, text=text)
+        for line, text in enumerate(lines, start=1) if text.strip()
+    ])
 
 
 def save_result(document: DocumentOcr) -> Path:

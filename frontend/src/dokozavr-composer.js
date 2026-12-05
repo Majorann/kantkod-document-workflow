@@ -5,16 +5,20 @@ import {
 import { $, el, button, fileIcon, icon } from "./dokozavr-dom.js";
 import { stamp, uid } from "./dokozavr-presets.js";
 import { impactRoles } from "./scenario-fields.js";
-import { approveTransfer } from "./dokozavr-transfer.js";
 import { createRequests } from "./dokozavr-requests.js";
 import { composerDraftSources, isDocumentDraftRequest, openDocumentDraft } from "./document-draft-entry.js";
 import { scenarioColors } from "./scenario-icons.js";
+
+function activeOcrLabel({ progress }) {
+  return progress ? `Подготовка текста · ${progress.completed} из ${progress.total} стр.` : "Готовлю текст PDF…";
+}
 
 export function createComposer({
   workflow, addMessage, latestAssistantMessage, recentChatContext, getScenarios, setScenarios, isDisconnected, isChangingRoom,
   notice, renderRail, renderLibrary, renderThread, queueChecks,
 }) {
   let selected = null;
+  let scenarioTag = null;
   let documents = [], mentionIds = [], impact = {};
   let loading = false, busy = false, phase = '';
 
@@ -22,13 +26,14 @@ export function createComposer({
   const picker = $('composer-picker');
   const documentLimit = 20;
   const modes = {
-    chat: ['Чат с DeepSeek', 'Напишите сообщение', 'Отправить'],
+    chat: ['Чат с ИИ Ассистентом', 'Напишите сообщение', 'Отправить'],
     search: ['Поиск', 'Номер документа или вопрос', 'Найти'],
+    consultation: ['Консультация', 'Что нужно объяснить или сверить?', 'Получить консультацию'],
     summary: ['Сводка', 'Что выделить в сводке? (необязательно)', 'Собрать сводку'],
     package: ['Проверка комплекта', '', 'Проверить комплект'],
     change_impact: ['Сверка срока', '', 'Сверить срок'],
     spelling: ['Орфография', '', 'Проверить орфографию'],
-    full_ai: ['Полная ИИ-проверка', 'Что проверить? (необязательно)', 'Проверить с DeepSeek'],
+    full_ai: ['Полная ИИ-проверка', 'Что проверить? (необязательно)', 'Проверить с ИИ Ассистентом'],
   };
   const revisionDropZones = impactRoles;
   const instructionRole = impactRoles[2][0];
@@ -46,7 +51,7 @@ export function createComposer({
 
   const launchChoices = () => getScenarios().filter(({ id }) => workflow.has(id) && !isDisconnected(id));
   const currentId = () => selected === 'chat' || workflow.has(selected) ? selected : 'search';
-  const currentScenario = () => getScenarios().find(({ id }) => id === currentId() && workflow.has(id));
+  const currentScenario = (scenarioId = currentId()) => getScenarios().find(({ id }) => id === scenarioId && workflow.has(id));
   const roleFiles = (role) => impact[role] || [];
   const roleValues = () => impactRoles.flatMap(([role]) => roleFiles(role).map(({ id }) => id));
   const instructionFields = () => pendingInstructions.length || roleFiles(instructionRole).length
@@ -60,12 +65,31 @@ export function createComposer({
   function selectScenario(id) {
     if (busy || loading || (id && id !== 'chat' && !workflow.has(id))) return;
     selected = id;
+    scenarioTag = null;
     attachmentIssues = [];
     if (id === 'change_impact') mentionIds = [];
     hidePicker();
     renderRail();
     renderChips();
     refreshRecognition();
+  }
+
+  function tagScenario(id) {
+    if (busy || loading || !workflow.has(id)) return;
+    selected = null;
+    scenarioTag = id;
+    hidePicker();
+    renderRail();
+    renderChips();
+    focusComposer();
+  }
+
+  function resetScenario() {
+    if (!selected && !scenarioTag) return;
+    selected = null;
+    scenarioTag = null;
+    renderRail();
+    renderChips();
   }
 
   function focusComposer() {
@@ -84,7 +108,7 @@ export function createComposer({
       fullCategories = catalog.categories || {};
       modelAvailable = catalog.wizard === 'available';
       modelIssue = catalog.wizard_unavailable_reason;
-      const entries = [...catalog.builtins.filter(({ id }) => id !== 'consultation'), ...custom.map(({ id, ...draft }) => {
+      const entries = [...catalog.builtins, ...custom.map(({ id, ...draft }) => {
         const operations = draft.operations.map((operation) => definitions.get(operation.id));
         const unavailable = operations.filter((operation) => !operation?.available);
         return {
@@ -100,7 +124,7 @@ export function createComposer({
         workflow.set(id, entry);
         return {
           id, name: modes[id]?.[0] || draft.title,
-          description: id === 'search' ? 'Поиск по прикреплённым файлам, библиотеке или открытым интернет-источникам.'
+          description: id === 'search' ? 'Поиск ответа по прикреплённым файлам.'
             : id === 'full_ai' ? 'Проверяет один или несколько PDF. Для каждого файла выводится отдельный результат.'
             : draft.description,
           prompt: draft.instruction,
@@ -121,22 +145,25 @@ export function createComposer({
   }
 
   function inputIssue(showMissing = true) {
-    const id = currentId();
+    const id = scenarioTag || currentId();
     const text = editorInput.hidden ? '' : editorInput.value.trim();
-    if (isDocumentDraftRequest(text)) return '';
+    if (!scenarioTag && isDocumentDraftRequest(text)) return '';
     if (id === 'chat') {
       if (documents.length) return 'Уберите прикрепления или выберите поиск по документам.';
-      if (!modelAvailable) return modelIssue || 'Чат с DeepSeek недоступен.';
+      if (!modelAvailable) return modelIssue || 'Чат с ИИ Ассистентом недоступен.';
       return editorInput.value.trim() || !showMissing ? '' : 'Введите сообщение.';
     }
     const spec = workflow.get(id);
     if (!spec) return catalogIssue;
     if (!spec.available) return spec.unavailable_reasons.join(' ') || 'Сценарий недоступен.';
-    if (id === 'full_ai' && selectedCategories?.length === 0) return 'Отметьте хотя бы одну проверку PDF.';
+    if (selected === 'full_ai' && selectedCategories?.length === 0) return 'Отметьте хотя бы одну проверку PDF.';
     if (id === 'search' && !text) return showMissing ? 'Введите номер документа или вопрос.' : '';
-    if (id === 'search' && !documents.length && text.length > 400) return 'Для поиска по библиотеке сократите запрос до 400 символов.';
-    const eligible = scope().filter(accepts);
-    if (id === 'change_impact') {
+    if ((scenarioTag === 'search' || selected === 'search') && !documents.length) {
+      return showMissing ? 'Прикрепите документ для поиска.' : '';
+    }
+    const eligible = scope().filter((doc) => spec.draft.formats.includes(doc.format) &&
+      (!scenarioTag || !mentionIds.length || mentionIds.includes(doc.id)));
+    if (id === 'change_impact' && !scenarioTag) {
       const roles = roleValues();
       const missing = impactRoles.filter(([role]) => !roleFiles(role).length).map(([, title]) => title.toLowerCase());
       if (missing.length) return showMissing ? 'Добавьте для сверки: ' + missing.join(', ') + '.' : '';
@@ -152,7 +179,9 @@ export function createComposer({
     }
     for (const operation of spec.operations) {
       const count = eligible.filter(({ format }) => operation.formats.includes(format)).length;
-      if (id !== 'full_ai' && count > operation.max_documents) return 'Оставьте один PDF для этого сценария.';
+      if (id !== 'full_ai' && id !== 'change_impact' && count > operation.max_documents) {
+        return 'Оставьте один PDF для этого сценария.';
+      }
       if (count < operation.min_documents && id !== 'search') return 'Для «' + operation.title + '» нужны ' + formatsLabel(operation.formats) + '.';
     }
     return '';
@@ -163,15 +192,18 @@ export function createComposer({
     editorInput.style.height = 'auto';
     if (!editorInput.hidden) editorInput.style.height = Math.min(120, editorInput.scrollHeight) + 'px';
     const issue = inputIssue();
-    const action = !editorInput.hidden && isDocumentDraftRequest(editorInput.value)
-      ? 'Открыть создание документа' : $('send').dataset.scenarioAction || 'Отправить';
+    const plainChat = selected === 'chat' || (!selected && !scenarioTag && !documents.length);
+    const action = !scenarioTag && !editorInput.hidden && isDocumentDraftRequest(editorInput.value)
+      ? 'Открыть создание документа'
+      : plainChat ? 'Отправить в DeepSeek' : $('send').dataset.scenarioAction || 'Отправить';
     $('send').setAttribute('aria-label', action);
     $('send').title = action;
-    $('scenario-issue').textContent = phase || (busy ? '' : inputIssue(currentId() !== 'search'));
+    $('scenario-issue').textContent = phase || (busy ? '' : inputIssue(Boolean(scenarioTag) || currentId() !== 'search'));
     $('scenario-progress').hidden = !(busy || loading);
     $('send').disabled = loading || busy || Boolean(issue);
     $('attach').disabled = loading || busy || !workflow.has(currentId());
-    $('quick-scenario').disabled = loading || busy;
+    $('prompt-examples').hidden = Boolean(selected || scenarioTag);
+    $('prompt-examples').disabled = loading || busy;
   }
 
   function renderOptions() {
@@ -315,10 +347,9 @@ export function createComposer({
   function renderChips() {
     const id = currentId();
     const spec = workflow.get(id);
-    const [, label, action] = !selected ? ['', 'Напишите сообщение', 'Отправить']
+    const [, label, action] = !selected ? ['', 'Опишите задачу', 'Отправить']
       : modes[id] || ['', 'Уточнение (необязательно)', 'Запустить'];
     const scenarioName = selected ? (modes[id]?.[0] || currentScenario()?.name) : '';
-    $('quick-scenario').textContent = scenarioName || 'Сценарии';
     $('composer').setAttribute('aria-label', scenarioName || 'Написать сообщение');
     editorInput.hidden = !label;
     editorInput.placeholder = label;
@@ -336,6 +367,17 @@ export function createComposer({
   function renderFiles() {
     const box = $('chips');
     box.replaceChildren();
+    const tagged = scenarioTag && currentScenario(scenarioTag);
+    if (tagged) {
+      const tag = el('div', undefined, 'chip composer-scenario-tag');
+      tag.style.setProperty('--accent', tagged.color);
+      tag.append(el('span', '$' + tagged.name));
+      const clear = button('×', () => { resetScenario(); focusComposer(); });
+      clear.setAttribute('aria-label', 'Убрать тег «' + tagged.name + '»');
+      clear.disabled = busy || loading;
+      tag.append(clear);
+      box.append(tag);
+    }
     const id = currentId();
     const assigned = id === 'change_impact' ? new Set(roleValues()) : new Set();
     for (const status of $('scenario-options').querySelectorAll('[data-impact-document]')) {
@@ -363,7 +405,7 @@ export function createComposer({
         row.append(progress);
       }
       if (preview && accepts(doc) && modelAvailable && ['empty', 'failed'].includes(doc.image_ocr.state)) {
-        const recognize = button('Распознать через DeepSeek', () => recognizeImage(doc), 'image-ocr-action');
+        const recognize = button('Распознать через ИИ Ассистента', () => recognizeImage(doc), 'image-ocr-action');
         recognize.disabled = busy || loading;
         row.append(recognize);
       }
@@ -384,7 +426,7 @@ export function createComposer({
   function fileStatus(doc, scenarioId) {
     if (!accepts(doc)) return 'Будет пропущен · формат не поддерживается';
     if (doc.image_ocr) {
-      const engine = doc.image_ocr.engine === 'deepseek' ? 'DeepSeek' : 'Windows';
+      const engine = doc.image_ocr.engine === 'deepseek' ? 'ИИ Ассистент' : 'Windows';
       return doc.image_ocr.reason || 'Распознано · ' + engine;
     }
     if (doc.format === 'pdf') return recognition.get(doc.id) || doc.reason || recognitionIssue;
@@ -393,11 +435,8 @@ export function createComposer({
 
   async function recognizeImage(doc) {
     if (busy || loading || !modelAvailable || !doc.version) return;
-    const prompt = 'Для распознавания в DeepSeek будет отправлен исходный файл «' + documentLabel(doc)
-      + '».\n\nВерсия: ' + doc.version;
-    if (!await approveTransfer(prompt, doc.original_url, true)) return;
     loading = true;
-    phase = 'Распознаю изображение через DeepSeek…';
+    phase = 'Распознаю изображение через ИИ Ассистента…';
     renderChips();
     try {
       const recognized = await recognizeImageWithDeepSeek(doc);
@@ -424,7 +463,7 @@ export function createComposer({
     ocrInProgress = new Set([status.active_id, ...status.queued_ids]);
     for (const { id, format } of documents) {
       if (format !== 'pdf') continue;
-      if (id === status.active_id) recognition.set(id, 'Распознаю страницы…');
+      if (id === status.active_id) recognition.set(id, activeOcrLabel(status));
       else if (ocrInProgress.has(id)) recognition.set(id, 'В очереди на распознавание');
     }
     renderFiles();
@@ -447,7 +486,7 @@ export function createComposer({
       for (const { id } of pdfs) {
         const card = cards.get(id);
         const reason = status.errors[id];
-        recognition.set(id, id === status.active_id ? 'Распознаю PDF…' : ocrInProgress.has(id) ? 'В очереди на OCR'
+        recognition.set(id, id === status.active_id ? activeOcrLabel(status) : ocrInProgress.has(id) ? 'В очереди на OCR'
           : reason ? 'Ошибка OCR · ' + reason
           : card?.ocr_status === 'indexed' ? 'OCR · страниц с текстом: ' + card.indexed_pages.length
           : card?.ocr_status === 'no_text' ? 'OCR не нашёл текст' : 'OCR ещё не выполнен');
@@ -502,19 +541,32 @@ export function createComposer({
     picker.hidden = false;
   }
 
+  $('prompt-examples').onclick = () => {
+    if (pickerMode === 'examples') { hidePicker(); return; }
+    showPicker('examples', 'Примеры запросов', $('prompt-examples'));
+    for (const prompt of [
+      'Какие бумаги забыли приложить?',
+      'Кратко расскажи, что важного в документах',
+      'В какой срок нужно ответить?',
+      'Сравни сроки в старой и новой редакциях',
+      'Найди опечатки',
+    ]) {
+      picker.append(button(prompt, () => {
+        editorInput.value = prompt;
+        hidePicker();
+        sizeInput();
+        focusComposer();
+      }));
+    }
+    picker.querySelector('button')?.focus();
+  };
+
   function activeToken() {
     if (editorInput.hidden) return null;
     const end = editorInput.selectionStart;
     const match = /(?:^|\s)([$@])([^\s$@]*)$/u.exec(editorInput.value.slice(0, end));
     return match && { kind: match[1], query: match[2], start: end - match[1].length - match[2].length, end };
   }
-
-  $('quick-scenario').onclick = () => {
-    const trigger = $('quick-scenario');
-    if (pickerTrigger === trigger) { hidePicker(); return; }
-    showSuggestions({ kind: '$', query: '' }, trigger);
-    picker.querySelector('button')?.focus();
-  };
 
   function showSuggestions(token, trigger) {
     const isScenario = token.kind === '$';
@@ -815,10 +867,19 @@ export function createComposer({
   const canUseModel = () => modelAvailable;
   const isBusy = () => busy || loading;
   const { run: runScenarioRequest, sendExcerpt, stopOcrWait } = createRequests({
-    addMessage, latestAssistantMessage, recentChatContext, accepts, canUseModel, currentId, currentScenario, documentLabel, editorInput, hidePicker,
+    addMessage, latestAssistantMessage, recentChatContext, canUseModel, currentId, currentScenario, documentLabel, editorInput, hidePicker,
     inputIssue, isUnavailable: () => isBusy() || isChangingRoom(), notice, refreshRecognition, roleFiles, scope, showOcr, workflow, queueChecks,
+    resetScenario,
+    showChatThinking() {
+      const log = $('log');
+      const status = el('div', 'Думаю…', 'bubble reply chat-thinking');
+      status.setAttribute('role', 'status');
+      log.append(status);
+      log.scrollTop = log.scrollHeight;
+      return () => status.remove();
+    },
     setOcrWaiting: (waiting) => { $('stop-ocr-wait').hidden = !waiting; },
-    readComposer: () => ({ documents, mentionIds, summaryFormat, selectedCategories, fullCategories }),
+    readComposer: () => ({ documents, mentionIds, summaryFormat, selectedCategories, fullCategories, selected, scenarioTag }),
     replaceDocuments: (fresh) => { documents = fresh; },
     clearAttachments: () => { documents = []; mentionIds = []; impact = {}; pendingInstructions = []; attachmentIssues = []; pdfCoverage.clear(); renderChips(); },
     setBusy(value) {
@@ -844,7 +905,7 @@ export function createComposer({
 
   function run() {
     const brief = editorInput.hidden ? '' : editorInput.value.trim();
-    if (!isBusy() && isDocumentDraftRequest(brief)) {
+    if (!scenarioTag && !isBusy() && isDocumentDraftRequest(brief)) {
       createDocument();
       return;
     }
@@ -852,7 +913,7 @@ export function createComposer({
   }
 
   function readDraft() {
-    return { text: editorInput.value, documents, mentionIds, impact, pendingInstructions, selected, summaryFormat, attachmentIssues, selectedCategories };
+    return { text: editorInput.value, documents, mentionIds, impact, pendingInstructions, selected, scenarioTag, summaryFormat, attachmentIssues, selectedCategories };
   }
   function restoreDraft(saved) {
     pdfCoverage.clear();
@@ -865,15 +926,17 @@ export function createComposer({
     attachmentIssues = saved?.attachmentIssues || [];
     selectedCategories = saved?.selectedCategories ?? null;
     hidePicker();
-    const restored = saved?.selected === 'consultation' ? 'search' : saved?.selected;
+    const restored = saved?.selected;
     selected = isDisconnected(restored) ? null : restored || null;
+    const restoredTag = saved?.scenarioTag;
+    scenarioTag = workflow.has(restoredTag) && !isDisconnected(restoredTag) ? restoredTag : null;
   }
   return {
     attachSearchResult, canUseModel, createDocument, isBusy, launchChoices, loadWorkflow, readDraft, refreshRecognition,
     scenarioLabel: (id) => modes[id]?.[0],
-    renderChips, restoreDraft, selectScenario, sendExcerpt,
-    selected: () => selected,
-    clearSelection: () => { selected = null; },
+    renderChips, restoreDraft, selectScenario, tagScenario, sendExcerpt,
+    selected: () => scenarioTag || selected,
+    clearSelection: () => { selected = null; scenarioTag = null; },
     focus: focusComposer,
   };
 }

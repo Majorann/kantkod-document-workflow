@@ -13,7 +13,7 @@ export function locationLabel({ location, format }) {
   if (location.kind === "xlsx") return `XLSX · ${location.sheet}!${location.cell}`;
   if (location.kind === "text" || location.kind === "image") {
     const address = `строка ${location.line}` + (location.column > 1 ? `, позиция ${location.column}` : "");
-    return location.kind === "image" ? `OCR ${location.engine === "deepseek" ? "DeepSeek" : "Windows"} · ${address}`
+    return location.kind === "image" ? `OCR ${location.engine === "deepseek" ? "ИИ Ассистент" : "Windows"} · ${address}`
       : [format?.toUpperCase(), address].filter(Boolean).join(" · ");
   }
   const element = { paragraph: "абзац", heading: "заголовок", table_cell: "ячейка таблицы" }[location.element];

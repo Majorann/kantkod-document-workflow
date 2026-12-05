@@ -21,11 +21,10 @@ const summaryTopics = {
   deadlines: "Сроки", responsible: "Ответственные", decisions: "Решения",
 };
 const aiStates = {
-  completed: "DeepSeek ответил",
-  partial: "DeepSeek обработал часть данных",
-  failed: "Не удалось получить пригодный ответ DeepSeek",
-  declined: "Данные не отправлены в DeepSeek",
-  unavailable: "DeepSeek недоступен",
+  partial: "ИИ Ассистент обработал часть данных",
+  failed: "Не удалось получить пригодный ответ ИИ Ассистента",
+  declined: "Данные не отправлены в ИИ Ассистент",
+  unavailable: "ИИ Ассистент недоступен",
 };
 const urgent = new Set(["needs_review", "not_checked", "unavailable"]);
 let nextQuoteId = 0;
@@ -78,7 +77,7 @@ function sourceCard(source, approve, compact) {
   item.append(link);
   if (!compact && source.quote) item.append(element("blockquote", source.quote));
   if (approve && source.quote?.length <= 1200 && /^[a-f0-9]{64}$/.test(source.id)) {
-    const button = element("button", "Отправить выдержку в DeepSeek");
+    const button = element("button", "Отправить выдержку в ИИ Ассистент");
     button.type = "button";
     button.onclick = () => approve([source]);
     item.append(button);
@@ -156,7 +155,7 @@ function packageTable(rows, approve, queue) {
     if (action) next.append(element("p", action));
     if (approve && row.status === "needs_review" && sources.length === 2
         && sources.every(({ id, quote }) => /^[a-f0-9]{64}$/.test(id) && quote?.length <= 1200)) {
-      const button = element("button", "Сверить выдержки с DeepSeek");
+      const button = element("button", "Сверить выдержки с ИИ Ассистентом");
       button.type = "button";
       button.onclick = () => approve(sources);
       next.append(button);
@@ -339,15 +338,16 @@ export function renderResult(result, request, runState, sendExcerpt, markdown, s
     ...limitations.filter(({ code }) => code.startsWith("model_") || code === "excerpts_not_approved").map(({ message }) => message),
   ]);
   if (result.web_status === "unavailable") immediate.add("Веб-поиск недоступен. Интернет-источники не проверены.");
-  if (result.web_status === "no_sources") immediate.add("DeepSeek не вернул пригодных ссылок для ответа.");
-  if (result.web_status === "not_used" && request?.permissions?.allow_web) immediate.add("DeepSeek не использовал веб-поиск.");
+  if (result.web_status === "no_sources") immediate.add("ИИ Ассистент не вернул пригодных ссылок для ответа.");
+  if (result.web_status === "not_used" && request?.permissions?.allow_web) immediate.add("ИИ Ассистент не использовал веб-поиск.");
   for (const message of immediate) area.append(element("p", message, "result-status"));
 
   const isImpact = result.scenario_id === "change_impact";
   const packageRows = findings.filter(({ operation }) => operation === "package");
   for (const operation of operations) {
     if (operationStates[operation.state]) area.append(element("p", operationStates[operation.state], "result-status"));
-    if (!(isImpact && findings.length) && !(operation.operation === "consultation" && result.web_status === "cited")) {
+    if (!(isImpact && findings.length) && !(operation.operation === "consultation" && result.web_status === "cited")
+        && !(operation.operation === "full_ai" && operation.summary?.startsWith("ИИ-проверка: полностью обработано"))) {
       area.append(element("p", operation.summary));
     }
   }
@@ -395,7 +395,8 @@ export function renderResult(result, request, runState, sendExcerpt, markdown, s
       } else if (["ai_task_table", "local_task_table"].includes(row.code)) {
         area.append(markdown(row.detail, items));
       } else if (row.detail || urgent.has(row.status) || row.status === "potential" || row.status === "confirmed") {
-        area.append(element("p", findingLabel(row) + " · " + row.title, "finding-status"));
+        const title = row.operation === "full_ai" && row.title === "Замечание ИИ" ? "Замечание" : row.title;
+        area.append(element("p", findingLabel(row) + " · " + title, "finding-status"));
         if (row.detail && row.detail !== row.title) area.append(element("p", row.detail));
       } else continue;
       items.forEach((source) => rendered.add(source.id));
@@ -432,7 +433,7 @@ export function renderResult(result, request, runState, sendExcerpt, markdown, s
   if (approve && operations.some(({ operation }) => operation === "summary")) {
     const items = sources.filter(({ quote }) => quote.length <= 1200);
     if (items.length) {
-      const send = element("button", request.query?.startsWith("Таблица поручений") ? "Заполнить таблицу с DeepSeek" : "Собрать сводку с DeepSeek");
+      const send = element("button", request.query?.startsWith("Таблица поручений") ? "Заполнить таблицу с ИИ Ассистентом" : "Собрать сводку с ИИ Ассистентом");
       send.type = "button";
       send.onclick = () => approve(items.slice(0, 8));
       area.append(send);
@@ -440,7 +441,7 @@ export function renderResult(result, request, runState, sendExcerpt, markdown, s
         const individual = items.filter(({ id }) => /^[a-f0-9]{64}$/.test(id));
         if (individual.length) {
           const details = element("details", "", "summary-details");
-          details.append(element("summary", "Отправить отдельную выдержку в DeepSeek"),
+          details.append(element("summary", "Отправить отдельную выдержку в ИИ Ассистент"),
             listOfSources(individual, approve, true));
           area.append(details);
         }

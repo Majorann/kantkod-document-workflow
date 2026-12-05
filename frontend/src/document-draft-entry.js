@@ -8,6 +8,14 @@ export function isDocumentDraftRequest(text) {
   return Boolean(command && (draftTarget.test(phrase.slice(command[0].length)) || /\bdocx\b/iu.test(phrase)));
 }
 
+export function isDownloadableDraftRequest(text) {
+  const phrase = text.trim();
+  const command = draftCommand.exec(phrase);
+  return Boolean(command && (isDocumentDraftRequest(phrase) ||
+    /^(?:(?:пример|образец|набросок)\s+)?(?:тз|техническ\p{L}+\s+задани\p{L}+)(?![\p{L}\p{N}])/iu
+      .test(phrase.slice(command[0].length))));
+}
+
 export function draftReferenceNumber(brief) {
   const references = brief.matchAll(/(?:^|[^\p{L}])(?:по|на\s+основании|на\s+основе|с\s+уч[её]том)\s+(?:[\p{L}-]+\s+){0,4}(№\s*\d[\p{L}\d/-]*)/giu);
   const numbers = [...new Set([...references].map((match) => match[1].replace(/\s/gu, "")))];

@@ -7,8 +7,26 @@ export const isFinalRun = ({ state }) => finalStates.has(state);
 export { searchLibrary } from "./http.js";
 
 export const sendChat = (messages) => sendJson(api + "/chat", "POST", { messages, approved: true });
+
+export async function downloadChatDraft(text) {
+  const response = await fetch('/api/v1/templates/draft/docx', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  });
+  if (!response.ok) throw new Error('Не удалось скачать DOCX.');
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'Черновик.docx';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
 export const generateChatTitle = (text) => sendJson(api + "/chat/title", "POST", { text, approved: true });
 export const loadCatalog = () => readJson(`${api}/catalog`);
+export const routeScenario = (query, formats, approved = false) => sendJson(
+  `${api}/route`, "POST", { query, formats, approved },
+);
 export const loadCustom = () => readJson(api + "/custom");
 export const saveScenario = (draft) => sendJson(api + "/custom", "POST", draft);
 export const updateScenario = (id, draft) => sendJson(`${api}/custom/${encodeURIComponent(id)}`, "PUT", draft);

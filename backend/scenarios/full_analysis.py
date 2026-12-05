@@ -16,6 +16,9 @@ from .models import AIUse, FullCategory, Progress, SkippedBlock, SkippedPage, So
 MAX_SEGMENT = 1800
 FACT_KINDS = ("deadline", "obligation", "term", "reference")
 PAIRED_CATEGORIES = {"contradictions", "dates_deadlines", "object_names", "terminology"}
+PAGINATION = re.compile(r"^(?:(?:стр(?:аница)?\.?|с\.)\s*\d+(?:\s*(?:/|из)\s*\d+)?|"
+                        r"\d+\s*(?:/|из)\s*\d+)$", re.I)
+DOCUMENT_LABEL = re.compile(r"^(?:синтетический пример|копия|проект)(?:\s+\d+\s*/\s*\d+)?$", re.I)
 
 
 class Observation(StrictModel):
@@ -252,6 +255,14 @@ def run_full(context, operation, documents: list[Selected], output, cancel: Even
     output.summary = "Извлечение доступного текста PDF."
     publish(Progress(phase="extracting"), output)
     document_text = extract(document, cancel)
+    if document_text.sources:
+        pages = {source.location.page for source in document_text.sources}
+        document_text.sources = [source for source in document_text.sources
+                                 if not (PAGINATION.fullmatch(source.quote.strip())
+                                         or DOCUMENT_LABEL.fullmatch(source.quote.strip()))]
+        content_pages = {source.location.page for source in document_text.sources}
+        document_text.skipped_pages.extend(SkippedPage(page=number, reason="На странице только служебные пометки.")
+                                           for number in sorted(pages - content_pages))
     categories = operation.categories or list(CATEGORIES)
     units = list(segments(document, document_text.sources))
     if not units:

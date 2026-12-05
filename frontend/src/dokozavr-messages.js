@@ -1,8 +1,42 @@
-import { $, el, button, fileIcon } from "./dokozavr-dom.js";
-import { attachmentUrl } from "./dokozavr-api.js";
+import { $, el, button, fileIcon, icon } from "./dokozavr-dom.js";
+import { attachmentUrl, downloadChatDraft } from "./dokozavr-api.js";
 import { hex } from "./dokozavr-presets.js";
 import { renderResult, renderLibraryResult } from "./dokozavr-result.js";
 import { resultDraftSources } from "./document-draft-entry.js";
+
+function draftDownload(text) {
+  const control = button('', async () => {
+    control.disabled = true;
+    status.textContent = '';
+    try {
+      await downloadChatDraft(text);
+    } catch {
+      status.textContent = 'Не удалось скачать DOCX. Попробуйте ещё раз.';
+    } finally {
+      control.disabled = false;
+    }
+  }, 'message-action');
+  control.append(icon('scenario-summary'));
+  control.title = 'Скачать DOCX';
+  control.setAttribute('aria-label', 'Скачать DOCX');
+  const copy = button('', async () => {
+    status.textContent = '';
+    try {
+      await navigator.clipboard.writeText(text);
+      status.textContent = 'Скопировано';
+    } catch {
+      status.textContent = 'Не удалось скопировать текст.';
+    }
+  }, 'message-action');
+  copy.append(icon('scenario-clipboard'));
+  copy.title = 'Копировать текст';
+  copy.setAttribute('aria-label', 'Копировать текст');
+  const status = el('span');
+  status.setAttribute('role', 'status');
+  const row = el('div', undefined, 'message-attachments message-actions');
+  row.append(control, copy, status);
+  return row;
+}
 
 // Optional structured output of the logic check. Only supplied relationships are drawn.
 function readLogicMap(raw) {
@@ -68,6 +102,9 @@ export function createMessageView({ canUseModel, sendExcerpt, attachSearchResult
       if (m.title) {
         node.style.setProperty('--accent', hex(m.color) ? m.color : '#bcb9c9');
       }
+      if (m.role === 'user' && m.scenarioTag) {
+        node.append(el('span', '$' + m.scenarioTag, 'message-scenario-tag'));
+      }
       if (Array.isArray(m.sections) && m.sections.length) {
         for (const section of m.sections) {
           const heading = el('strong', section.name);
@@ -113,6 +150,8 @@ export function createMessageView({ canUseModel, sendExcerpt, attachSearchResult
         draft.setAttribute('aria-haspopup', 'dialog');
         node.append(draft);
       }
+      const exportText = m.draftText || (m.downloadableDraft && m.text);
+      if (m.role === 'assistant' && exportText?.trim()) node.append(draftDownload(exportText));
       return node;
   };
 }

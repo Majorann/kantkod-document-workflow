@@ -6,6 +6,8 @@ from io import BytesIO
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+from docx import Document
+from docx.shared import Pt
 from docxtpl import DocxTemplate
 from fastapi import APIRouter, Body, Depends, HTTPException, Response
 from fastapi.exceptions import RequestValidationError
@@ -29,6 +31,39 @@ def validate_word_text(value: str) -> str:
 
 
 WordText = Annotated[str, Field(min_length=1), AfterValidator(validate_word_text)]
+
+
+class DraftExport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: WordText = Field(max_length=100_000)
+
+
+@router.post("/draft/docx", response_class=Response)
+def export_draft(payload: DraftExport) -> Response:
+    document = Document()
+    for name in ("Normal", "List Bullet", *(f"Heading {level}" for level in range(1, 7))):
+        style = document.styles[name]
+        style.font.name = "Times New Roman"
+        style.font.size = Pt(12 if name in ("Normal", "List Bullet") else 15)
+    for line in payload.text.splitlines():
+        line = line.strip()
+        if not line or re.fullmatch(r"(?:-{3,}|\*{3,}|_{3,})", line):
+            continue
+        heading = re.fullmatch(r"(#{1,6})\s+(.+)", line)
+        bullet = re.fullmatch(r"[-*+]\s+(.+)", line)
+        text = heading[2] if heading else bullet[1] if bullet else line
+        paragraph = (document.add_heading(level=len(heading[1])) if heading else
+                     document.add_paragraph(style="List Bullet" if bullet else None))
+        for index, part in enumerate(re.split(r"\*\*(.+?)\*\*", text)):
+            if part:
+                paragraph.add_run(part).bold = bool(index % 2) or bool(heading)
+    with BytesIO() as output:
+        document.save(output)
+        return Response(output.getvalue(), media_type=DOCX_MEDIA_TYPE, headers={
+            "Content-Disposition": 'attachment; filename="draft.docx"',
+            "Cache-Control": "no-store",
+        })
 
 
 class Signer(BaseModel):

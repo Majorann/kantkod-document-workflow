@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
 from threading import Event
 from typing import Optional
@@ -9,7 +10,9 @@ from pydantic import BaseModel
 
 from .library import Document, generated_ocr_path, library_path
 from .local_io import write_atomic
-from .ocr import RecognitionInterrupted, check_interrupted, pdf_page_count, recognize_pdf
+from .ocr import (
+    DocumentOcr, RecognitionInterrupted, check_interrupted, page_from_lines, pdf_digest, recognize_pdf,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -19,12 +22,18 @@ class RecognitionSettings(BaseModel):
     automatic: bool
 
 
+class RecognitionProgress(BaseModel):
+    completed: int
+    total: int
+
+
 class RecognitionStatus(RecognitionSettings):
     active_id: Optional[str]
     active_manual: bool
     queued_ids: list[str]
     errors: dict[str, str]
     revision: int
+    progress: Optional[RecognitionProgress] = None
 
 
 @dataclass
@@ -32,20 +41,60 @@ class RecognitionJob:
     document: Document
     manual: bool
     cancel: Event
+    progress: Optional[RecognitionProgress] = None
+
+
+def checkpoint_path(document: Document):
+    return generated_ocr_path(document.entry.id).with_suffix(".partial.json")
 
 
 def recognize_document(job: RecognitionJob) -> str:
-    page_count = pdf_page_count(job.document.path, job.cancel)
-    result = None
-    for start in range(1, page_count + 1, 8):
-        batch = recognize_pdf(job.document.path, list(range(start, min(start + 8, page_count + 1))), job.cancel)
-        if result is None:
-            result = batch
-        elif result.sha256 == batch.sha256:
-            result.pages.extend(batch.pages)
-        else:
-            raise RuntimeError("PDF изменился во время распознавания.")
+    import pypdfium2 as pdfium
+
+    from ..checks.package_spelling import PDFIUM_LOCK, native_lines
+
+    path = job.document.path
+    digest = pdf_digest(path, job.cancel)
+    with PDFIUM_LOCK, closing(pdfium.PdfDocument(path)) as pdf:
+        page_count = len(pdf)
+    checkpoint = checkpoint_path(job.document)
+    result = DocumentOcr(source=path.name, sha256=digest, engine="hybrid-pdf-windows", pages=[])
+    try:
+        saved = DocumentOcr.model_validate_json(checkpoint.read_bytes())
+        if (saved.sha256 == digest and saved.engine == result.engine
+                and len(saved.pages) <= page_count and all(
+                    page.number == index for index, page in enumerate(saved.pages, 1))):
+            result.pages = saved.pages
+    except (OSError, ValueError):
+        pass
+    job.progress = RecognitionProgress(completed=len(result.pages), total=page_count)
+    for start in range(len(result.pages) + 1, page_count + 1, 8):
+        numbers = range(start, min(start + 8, page_count + 1))
+        pages = {}
+        with PDFIUM_LOCK, closing(pdfium.PdfDocument(path)) as pdf:
+            for number in numbers:
+                check_interrupted(job.cancel)
+                try:
+                    with closing(pdf[number - 1]) as page:
+                        _, hidden, scan, unreliable = native_lines(page, pdfium.raw)
+                        if hidden or scan or unreliable:
+                            continue
+                        with closing(page.get_textpage()) as text:
+                            raw = text.get_text_bounded()
+                    if raw.strip():
+                        pages[number] = page_from_lines(digest, number, raw.splitlines())
+                except (OSError, ValueError, pdfium.PdfiumError):
+                    continue
+        scans = [number for number in numbers if number not in pages]
+        if scans:
+            batch = recognize_pdf(path, scans, job.cancel, digest=digest)
+            pages.update((page.number, page) for page in batch.pages)
+        result.pages.extend(pages[number] for number in numbers)
+        write_atomic(checkpoint, result.model_dump_json() + "\n")
+        job.progress = RecognitionProgress(completed=len(result.pages), total=page_count)
     check_interrupted(job.cancel)
+    if pdf_digest(path, job.cancel) != digest:
+        raise RuntimeError("PDF изменился во время распознавания.")
     return result.model_dump_json(indent=2) + "\n"
 
 
@@ -67,6 +116,7 @@ class RecognitionQueue:
             queued_ids=list(self.manual),
             errors=self.errors,
             revision=self.revision,
+            progress=self.active.progress if self.active else None,
         )
 
     def settings_path(self):
@@ -138,6 +188,7 @@ class RecognitionQueue:
                 payload = await asyncio.to_thread(recognize_document, job)
                 check_interrupted(job.cancel)
                 write_atomic(generated_ocr_path(document_id), payload)
+                checkpoint_path(document).unlink(missing_ok=True)
                 self.revision += 1
             except RecognitionInterrupted:
                 pass

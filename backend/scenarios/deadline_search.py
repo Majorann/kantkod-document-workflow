@@ -22,6 +22,12 @@ HEADING = re.compile(
     r"(?:\s+г(?:ода|\.)?)?\s*\.?$",
     re.I,
 )
+DATED_HEADING = re.compile(
+    r"^(?:учебн\w+\s+)?(?:порядок|инструкция|постановление|приказ|распоряжение|решение|указ|регламент)\b"
+    r"(?:\s+[^№]{1,140}?)?\s+от\s+(?P<date>" + DATE.pattern + r")"
+    r"(?:\s+г(?:ода|\.)?)?\s+№\s*(?P<number>\d[\w/\-]*)\s*\.?$",
+    re.I,
+)
 NUMBERED = re.compile(r"^\d+(?:\.\d+)*[.)]\s+")
 DURATION = (
     r"(?:в\s+течение|в\s+срок(?:\s+не\s+более)?|не\s+позднее(?:\s+(?:чем\s+)?через)?)\s+"
@@ -32,6 +38,10 @@ REPEATED = re.compile(
     rf"(?P<actor>{ACTOR})\s+{PREPARES}\s+{DURATION}\s+(?P<registration>{REGISTRATION})\.",
     re.I,
 )
+REPEATED_DIRECT = re.compile(
+    rf"(?:\d+(?:\.\d+)*[.)]\s+)?(?P<actor>{ACTOR})\s+готовит\s+ответ\s+на\s+повторное\s+обращение\s+"
+    rf"{DURATION}\s+(?P<registration>{REGISTRATION})\.", re.I,
+)
 DURATION_RE = re.compile(DURATION, re.I)
 REGISTRATION_RE = re.compile(REGISTRATION, re.I)
 
@@ -41,7 +51,8 @@ def opening(text: Text):
             and source.location.page == 1]
     matches = []
     for source in page:
-        match = HEADING.fullmatch(" ".join(source.quote.split()))
+        line = " ".join(source.quote.split())
+        match = HEADING.fullmatch(line) or DATED_HEADING.fullmatch(line)
         if match and (date := document_date(match["date"])):
             matches.append((match["number"].casefold(), date, source))
     return matches[0] if len(matches) == 1 else None
@@ -66,7 +77,7 @@ def clauses(text: Text):
 
 def exact_terms(quote: str, kind: str):
     if kind == "repeat":
-        match = REPEATED.fullmatch(quote)
+        match = REPEATED.fullmatch(quote) or REPEATED_DIRECT.fullmatch(quote)
         if match:
             return match["value"], match["registration"], match["actor"]
         return None

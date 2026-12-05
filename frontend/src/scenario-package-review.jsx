@@ -64,7 +64,7 @@ export function PackagePairReview({ documentIds, busy }) {
   return (
     <div className="scenario-pair-review">
       {!report && <button type="button" disabled={busy || pending} onClick={load}>
-        Проверить пару выдержек с DeepSeek
+        Проверить пару выдержек с ИИ Ассистентом
       </button>}
       {report && !selected && <p>Для спорных связей в этом комплекте нет проверяемой пары выдержек.</p>}
       {selected && <>
@@ -81,14 +81,14 @@ export function PackagePairReview({ documentIds, busy }) {
             })}
           </select>
         </label>
-        <p>DeepSeek получит только эти две выдержки с ID файлов и номерами страниц.</p>
+        <p>ИИ Ассистент получит только эти две выдержки с ID файлов и номерами страниц.</p>
         {selected.excerpts.map(({ excerpt_id, evidence }) => <blockquote key={excerpt_id}>
           <strong>{evidence.title} · стр. {evidence.page}</strong>
           <p>{evidence.quote}</p>
         </blockquote>)}
         <button type="button" disabled={busy || pending} onClick={send}>Подтвердить и отправить пару</button>
       </>}
-      {pending && <p role="status">{selected ? "DeepSeek сверяет выдержки…" : "Подбираю спорные пары…"}</p>}
+      {pending && <p role="status">{selected ? "ИИ Ассистент сверяет выдержки…" : "Подбираю спорные пары…"}</p>}
       {error && <p role="alert">{error}</p>}
       {response && <div role="status">
         <strong>Нужна сверка</strong>

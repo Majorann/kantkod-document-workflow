@@ -3,7 +3,7 @@ import "./scenario-web-search.css";
 export function confirmAssistedSearch({ initialText = "", question = "", excerpts = [], allowPublic = true }) {
   const dialog = document.createElement("dialog");
   dialog.className = "public-search-dialog";
-  const heading = "Поиск с DeepSeek";
+  const heading = excerpts.length ? "Отправить выдержки в DeepSeek" : "Поиск с ИИ Ассистентом";
   dialog.setAttribute("aria-label", heading);
   const form = document.createElement("form");
   form.method = "dialog";
@@ -21,9 +21,9 @@ export function confirmAssistedSearch({ initialText = "", question = "", excerpt
   const note = document.createElement("p");
   note.textContent = excerpts.length
     ? allowPublic
-      ? "DeepSeek получит вопрос и показанные выдержки. Если понадобятся открытые источники, DeepSeek сможет использовать для поиска только публичный запрос."
-      : "DeepSeek получит вопрос и показанные выдержки."
-    : "DeepSeek получит этот публичный запрос и решит, нужно ли искать в интернете.";
+      ? "ИИ Ассистент получит вопрос и показанные выдержки. Если понадобятся открытые источники, ИИ Ассистент сможет использовать для поиска только публичный запрос."
+      : "ИИ Ассистент получит вопрос и показанные выдержки."
+    : "ИИ Ассистент получит этот публичный запрос и решит, нужно ли искать в интернете.";
   const actions = document.createElement("div");
   const cancel = document.createElement("button");
   cancel.value = "cancel";
@@ -31,7 +31,7 @@ export function confirmAssistedSearch({ initialText = "", question = "", excerpt
   cancel.textContent = "Оставить локальный ответ";
   const confirm = document.createElement("button");
   confirm.value = "confirm";
-  confirm.textContent = "Отправить в DeepSeek";
+  confirm.textContent = excerpts.length ? "Подтвердить отправку" : "Искать";
   actions.append(cancel, confirm);
   form.append(title);
   if (excerpts.length) {

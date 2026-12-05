@@ -103,12 +103,9 @@ function renderRail() {
     row.dataset.id = scenario.id;
     row.classList.toggle('selected', composer.selected() === scenario.id);
     row.style.setProperty('--accent', scenario.color);
-    const launch = button('', () => {
-      composer.selectScenario(scenario.id);
-      composer.focus();
-    }, 'scenario');
+    const launch = button('', () => composer.tagScenario(scenario.id), 'scenario');
     const reason = workflow.get(scenario.id).unavailable_reasons?.join(' ');
-    launch.title = reason ? scenario.name + ' · ' + reason : scenario.name;
+    launch.title = reason ? scenario.name + ' · ' + reason : 'Добавить тег «' + scenario.name + '»';
     launch.setAttribute('aria-label', scenario.name);
     launch.setAttribute('aria-pressed', composer.selected() === scenario.id);
     launch.append(icon(scenario.icon), el('span', scenario.name));

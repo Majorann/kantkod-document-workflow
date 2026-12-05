@@ -35,8 +35,8 @@ export async function librarySourcesRequest(result, question) {
 
 export async function approveSearchModel(request, sources, initialText = "") {
   const excerpts = selectExcerpts(sources);
-  const allowPublic = !request?.mention_ids?.length;
-  if (!excerpts.length && !allowPublic) return null;
+  const allowPublic = !request?.mention_ids?.length && request?.scenario_id !== "summary";
+  if (!excerpts.length && (!allowPublic || !initialText)) return null;
   const publicQuery = await confirmAssistedSearch({
     initialText: excerpts.length ? "" : initialText, question: request?.query, excerpts, allowPublic,
   });
@@ -56,11 +56,11 @@ export async function approveSearchModel(request, sources, initialText = "") {
 }
 
 export function searchModelIssue(result) {
-  if (result.web_status === "cited" || result.findings?.some(({ code }) => code === "ai_search")) return "";
+  if (result.web_status === "cited" || result.findings?.some(({ code }) => ["ai_search", "ai_summary"].includes(code))) return "";
   if (result.ai?.some(({ state }) => state === "completed") && result.findings?.some(({ status }) => status === "confirmed")) return "";
-  if (result.web_status === "no_sources") return "DeepSeek не вернул проверяемых ссылок.";
-  if (result.web_status === "unavailable") return "Веб-поиск DeepSeek недоступен.";
+  if (result.web_status === "no_sources") return "ИИ Ассистент не вернул проверяемых ссылок.";
+  if (result.web_status === "unavailable") return "Веб-поиск ИИ Ассистента недоступен.";
   const missingPublicQuery = result.limitations?.find(({ code }) => code === "model_public_source_needed");
   if (missingPublicQuery) return missingPublicQuery.message;
-  return result.ai?.find(({ reason }) => reason)?.reason || "DeepSeek не сформировал ответ. Локальный результат доступен.";
+  return result.ai?.find(({ reason }) => reason)?.reason || "ИИ Ассистент не сформировал ответ. Локальный результат доступен.";
 }

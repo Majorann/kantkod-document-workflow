@@ -187,13 +187,6 @@ function ScopeComposer({ documents, mentionIds, draft, setDraft, menu, setMenu, 
             </label>
           ))}
         </div>}
-        {fullPdf && (
-          <label className="scenario-consent">
-            <input type="checkbox" checked={consent?.id === fullPdf.id && consent.version === fullPdf.version}
-              disabled={busy} onChange={(event) => setConsent(event.target.checked ? fullPdf : null)} />
-            Разрешаю отправить доступный текст этой версии файла «{fileLabel(fullPdf)}» в DeepSeek
-          </label>
-        )}
         <div className="scenario-inputrow">
           {!impact && <textarea ref={editor} rows={1} maxLength={4000} value={draft} aria-label="Вопрос или запрос"
             placeholder={documents.length || scenario ? hints[0] : "Прикрепите файл, задайте вопрос или введите $…"}
@@ -321,7 +314,7 @@ export function ScenarioWorkspace({ library, recognition }) {
   const pdfIds = documents.filter(({ format }) => format === "pdf").map(({ id }) => id).join(",");
   const ocrRevision = recognition.status?.revision;
   const fullPdf = hasFullReview && !scopedOcr ? selectedPdf(documents, mentionIds) : null;
-  const consentCurrent = fullPdf && consent?.id === fullPdf.id && consent.version === fullPdf.version;
+  const consentCurrent = fullPdf;
   const scopedDocuments = isImpact ? documents.filter(({ id }) => impactIds.includes(id)) : localScope(documents, mentionIds);
   const inputIssue = selected === "search" && !documents.length && draft.trim().length > 400
     ? "Для поиска по библиотеке сократите запрос до 400 символов."
@@ -510,7 +503,7 @@ export function ScenarioWorkspace({ library, recognition }) {
       setDocuments((current) => current.map((doc) => fresh.find((item) => item.id === doc.id) ?? doc));
       const pdf = selectedPdf(fresh, settings.mentionIds);
       const fullText = config.operations.some(({ id }) => id === "full_ai") &&
-        pdf && settings.consent?.id === pdf.id && settings.consent.version === pdf.version
+        pdf?.version
         ? { document_id: pdf.id, version: pdf.version, approved: true } : null;
       const scoped = scope(fresh);
       const freshIssue = scenarioInputIssue(config, scoped, catalog.data, fullText);
@@ -577,7 +570,7 @@ export function ScenarioWorkspace({ library, recognition }) {
     if (!next) return;
     const id = crypto.randomUUID();
     setTurns((current) => [...current, {
-      id, title: "DeepSeek", scenario: "search", documents, mentionIds: [],
+      id, title: "ИИ Ассистент", scenario: "search", documents, mentionIds: [],
       labels: [], modelReply: true, managed: true,
     }]);
     try {

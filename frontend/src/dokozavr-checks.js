@@ -4,7 +4,7 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function progressLabel(progress) {
   const phases = {
-    extracting: 'Извлекаю текст', blocks: 'Проверяю блоки в DeepSeek',
+    extracting: 'Извлекаю текст', blocks: 'Проверяю блоки в ИИ Ассистент',
     cross_check: 'Сверяю между блоками', local: 'Обрабатываю документы', queued: 'Ожидаю запуска',
   };
   const label = phases[progress?.phase] || 'Обрабатываю документы';
@@ -20,7 +20,7 @@ export function createDocumentChecks({ addMessage, pendingChecks, readCheck, upd
     let { runId } = pendingCheck;
     let lastStatus;
     function status(label, extra = {}) {
-      if (label === lastStatus) return;
+      if (label === lastStatus && !Object.keys(extra).length) return;
       lastStatus = label;
       updateCheck(key, { text: `${title} · ${label}`, pendingCheck: { ...pendingCheck, runId, ...extra } });
     }
@@ -30,10 +30,10 @@ export function createDocumentChecks({ addMessage, pendingChecks, readCheck, upd
         if (pendingCheck.starting) {
           throw new Error('Подтверждение запуска потеряно. Проверьте файл повторно при необходимости.');
         }
-        status('Запускаю проверку…', { starting: true });
+        status('Думаю…', { starting: true });
         run = await startScenario(request);
         runId = run.id;
-        status(progressLabel(run.progress));
+        status('Думаю…', { starting: false });
       }
       while (!run || !isFinalRun(run)) {
         try {
@@ -45,7 +45,7 @@ export function createDocumentChecks({ addMessage, pendingChecks, readCheck, upd
           continue;
         }
         if (!isFinalRun(run)) {
-          status(progressLabel(run.progress));
+          status('Думаю…');
           await wait(1000);
         }
       }

@@ -68,13 +68,18 @@
 
 #composer .scenario-fields {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
   flex: 1;
   min-width: 0;
   gap: 8px;
   padding: 6px 9px;
 }
+#scenario-options, #composer #chips, #composer .scenario-progress { grid-column: 1 / -1; }
+#composer .scenario-progress:not(:has(progress:not([hidden]), #scenario-issue:not(:empty), button:not([hidden]))) { display: none; }
 .composer-actions, .composer-submit { display: flex; align-items: center; gap: 8px; }
-.composer-actions { justify-content: space-between; }
+.composer-actions { justify-content: flex-end; }
+#composer #prompt-examples { grid-column: 1 / -1; justify-self: start; width: auto; height: auto; padding: 4px 9px; font-size: .82rem; }
 #scenario-issue, .attachment-issue { color: #e5c4bd; font-size: .85rem; }
 #scenario-issue:empty, #scenario-options:empty, #composer #chips:empty { display: none; }
 #scenario-options { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -166,6 +171,10 @@
 #composer #chips { margin: 0; max-height: 100px; overflow: auto; }
 #composer .chip { max-width: 100%; }
 #composer .chip span { min-width: 0; overflow-wrap: anywhere; }
+#composer .composer-scenario-tag, .message-scenario-tag { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.message-scenario-tag { display: table; padding: 2px 8px; border-radius: 8px; margin-bottom: 4px; font-size: .82rem; }
+.message-scenario-tag:last-child { margin-bottom: 0; }
+.chat-thinking { color: #bcb9c9; font-size: .88rem; }
 #composer .chip small { color: #dbd3e2; overflow-wrap: anywhere; }
 .file-type-icon { display: inline-grid; place-items: center; flex: none; width: 23px; height: 27px; border: 1px solid currentColor; border-radius: 4px; color: #c9c4d2; font-size: 8px; font-weight: 750; line-height: 1; }
 .file-type-icon[data-format="pdf"] { color: #e39b9b; background: #d65b5b1c; }
@@ -353,6 +362,12 @@
 #composer { flex: none; align-items: stretch; max-height: min(60dvh, 550px, 100%); overflow: visible; }
 #composer .scenario-fields { min-height: 0; overflow-y: auto; }
 .message-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; white-space: normal; }
+.message-actions { align-items: center; justify-content: flex-start; margin-left: -11px; }
+.message-action { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 6px; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
+.message-action:hover { background: #ffffff18; }
+.message-action:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.message-action:disabled { opacity: .5; cursor: wait; }
+.message-action .glyph { width: 20px; height: 20px; }
 .message-file { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px; color: inherit; overflow-wrap: anywhere; }
 .room-meta { display: flex !important; align-items: center; gap: 5px; }
 .room-meta .glyph { width: 14px; height: 14px; }
