@@ -1,4 +1,4 @@
-import { libraryUrl, readJson, sendJson } from "./ui.jsx";
+import { libraryUrl, readJson, sendJson } from "./http.js";
 
 const api = "/api/v1/scenarios";
 const finalStates = new Set(["completed", "failed", "cancelled"]);

@@ -1,0 +1,82 @@
+import { $, el, button } from "./dokozavr-dom.js";
+import { hex } from "./dokozavr-presets.js";
+import { renderResultDetails } from "./dokozavr-sources.js";
+
+// Optional structured output of the logic check. Only supplied relationships are drawn.
+function readLogicMap(raw) {
+  if (!Array.isArray(raw?.nodes) || !Array.isArray(raw.edges)) return null;
+  const nodes = [], ids = new Set();
+  for (const n of raw.nodes) {
+    if (typeof n?.id !== 'string' || ids.has(n.id) || typeof n.title !== 'string' || !n.title.trim()) continue;
+    ids.add(n.id);
+    nodes.push({id:n.id, title:n.title, text:typeof n.text === 'string' ? n.text : ''});
+  }
+  if (!nodes.length) return null;
+  const edges = raw.edges.filter(e => ids.has(e?.from) && ids.has(e?.to))
+    .map(e => ({from:e.from, to:e.to, label:typeof e.label === 'string' ? e.label : ''}));
+  return {nodes, edges};
+}
+function logicMapView(data) {
+  const box = el('section', undefined, 'logic-map');
+  const top = el('div', undefined, 'map-head');
+  const scale = el('select');
+  scale.setAttribute('aria-label','Масштаб Logic Map');
+  for (const percent of [50,75,100,125,150,200]) scale.add(new Option(percent+'%',String(percent),false,percent===100));
+  top.append(el('strong','Logic Map'),scale);
+  const viewport = el('div',undefined,'map-scroll'), track = el('div',undefined,'map-track');
+  viewport.tabIndex=0;
+  viewport.setAttribute('aria-label','Горизонтальная карта логических связей');
+  const detail = el('div',undefined,'map-info');
+  detail.setAttribute('aria-live','polite');
+  const byId = new Map(data.nodes.map(n => [n.id,n]));
+  function inspect(n, control) {
+    for (const item of track.children) item.setAttribute('aria-pressed',String(item===control));
+    detail.replaceChildren(el('strong',n.title),el('p',n.text));
+    for (const e of data.edges.filter(e => e.from===n.id || e.to===n.id)) {
+      detail.append(el('p',byId.get(e.from).title+' → '+byId.get(e.to).title+(e.label?' · '+e.label:'')));
+    }
+  }
+  for (const n of data.nodes) {
+    const b = button(n.title,()=>inspect(n,b),'map-node');
+    track.append(b);
+  }
+  scale.onchange=()=>{track.style.zoom=Number(scale.value)/100};
+  viewport.append(track);
+  box.append(top,viewport,detail);
+  track.firstChild.click();
+  return box;
+}
+
+export function createMessageView({ sendExcerpt }) {
+  function renderMessage(m, registerMarkdown) {
+    const node = el('div', undefined, 'bubble' + (m.role === 'assistant' ? ' reply' : ''));
+    if (m.title) {
+      node.append(el('strong', m.role === 'assistant' ? m.title.replace(/^Dinocube(?= ·|$)/, 'Докозавр') : m.title));
+      node.style.setProperty('--accent', hex(m.color) ? m.color : '#bcb9c9');
+    }
+    if (Array.isArray(m.sections) && m.sections.length) {
+      for (const section of m.sections) {
+        const heading = el('strong', section.name);
+        heading.style.color = hex(section.color) ? section.color : '#bcb9c9';
+        node.append(heading, el('p', section.text));
+      }
+    } else if (m.result || (m.generalChat && m.role === 'assistant')) {
+      const body = el('div', m.text, 'dokozavr-markdown');
+      node.append(body);
+      import('./dokozavr-markdown.jsx').then(({ mountMarkdown }) => {
+        if (!body.isConnected) return;
+        const log = $('log');
+        const atEnd = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
+        registerMarkdown(mountMarkdown(body, m.text));
+        if (atEnd) log.scrollTop = log.scrollHeight;
+      }).catch(() => { body.style.whiteSpace = 'pre-wrap'; });
+    } else {
+      node.append(document.createTextNode(m.text));
+    }
+    const map = readLogicMap(m.logicMap);
+    if (map) node.append(logicMapView(map));
+    if (m.result) node.append(renderResultDetails(m.result, m.request, sendExcerpt));
+    return node;
+  }
+  return renderMessage;
+}

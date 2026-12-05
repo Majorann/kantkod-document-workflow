@@ -65,3 +65,11 @@
   font: inherit;
 }
 #transfer-consent form { display: flex; justify-content: flex-end; gap: 8px; }
+
+.earlier-messages {
+  align-self: center;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  color: #cfccd8;
+}

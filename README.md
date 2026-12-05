@@ -36,6 +36,7 @@ npm run dev
 - [Описание корпуса](docs/data.md)
 - [Контракт API](docs/contract.md)
 - [API сценариев обработки документов](docs/scenarios-api.md)
+- [Устройство и проверка фронтенда «Докозавра»](docs/frontend.md)
 - [Проверка комплектности №655 и сценарии тестирования](docs/demo/completeness.md)
 - [Результаты проверок](docs/demo/verification.md)
 - [Синтетическое демо комплектности](docs/demo/synthetic-completeness.md)
