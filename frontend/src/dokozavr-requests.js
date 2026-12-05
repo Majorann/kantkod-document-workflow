@@ -1,6 +1,8 @@
 import { freshDocuments, getDocument, runScenario, searchLibrary, sendChat, waitForRecognition } from "./dokozavr-api.js";
 import { impactRoles, tasksPrompt } from "./scenario-fields.js";
 import { approveTransfer } from "./dokozavr-transfer.js";
+import { approveSearchModel, librarySourcesRequest, searchModelIssue } from "./scenario-assisted-search.js";
+import { confirmPublicSearch, publicSearchRequest } from "./scenario-web-search.js";
 
 const instructionRole = impactRoles[2][0];
 const shortDeadlineQuestion = /^(?:а\s+)?(?:для\s+)?(первичного|повторного)(?:\s+обращения)?[?!.]*$/iu;
@@ -21,9 +23,10 @@ function deadlineFollowUp(text, previous, scope) {
 export function createRequests({
   addMessage, latestAssistantMessage, recentChatContext, accepts, canUseModel, currentId, currentScenario, documentLabel, editorInput,
   hidePicker, inputIssue, isUnavailable, notice, readComposer, refreshRecognition,
-  replaceDocuments, roleFiles, scope, setBusy, setPhase, setOcrWaiting, showOcr, workflow,
+  replaceDocuments, clearAttachments, roleFiles, scope, setBusy, setPhase, setOcrWaiting, showOcr, workflow,
 }) {
   let recognitionWait;
+  let submittedDocumentNames = {};
 
   async function waitForFiles(ids, label) {
     recognitionWait = new AbortController();
@@ -51,7 +54,7 @@ export function createRequests({
   function addResult({ result, state }, scenario, request) {
     const text = result.markdown?.trim() || result.summary?.trim();
     if (!text) throw new Error('Ответ пуст. Нужна ручная сверка.');
-    const documentNames = Object.fromEntries(readComposer().documents.map((doc) => [doc.id, documentLabel(doc)]));
+    const documentNames = { ...submittedDocumentNames, ...Object.fromEntries(readComposer().documents.map ( (doc) => [doc.id, documentLabel(doc)])) };
     addMessage(text, 'assistant', scenario?.name || 'Докозавр', scenario?.color, {
       result, request, runState: state, documentNames,
     });
@@ -69,7 +72,18 @@ export function createRequests({
       if (!await approveTransfer(preview)) return;
       noteProgress();
       const next = { ...request, permissions: { allow_model: true, excerpt_ids: sources.map(({ id }) => id) } };
-      addResult(await runScenario(next, noteProgress), { name: 'DeepSeek' }, next);
+      const run = await runScenario(next, noteProgress);
+      const modelUse = run.result.ai || [];
+      const refusal = modelUse.find(({ state }) => state === 'declined' || state === 'unavailable');
+      if (refusal && !modelUse.some(({ requests_attempted }) => requests_attempted > 0)) {
+        const unverified = run.result.limitations?.some(({ code }) => code === 'excerpts_not_approved');
+        const message = unverified
+          ? 'Выбранные выдержки не отправлены. Не удалось подтвердить их в текущих версиях документов.'
+          : refusal.reason || 'Выдержки не отправлены. Проверьте доступность документов и DeepSeek.';
+        addMessage(message, 'assistant', 'DeepSeek');
+      } else {
+        addResult(run, { name: 'DeepSeek' }, next);
+      }
     } catch (error) {
       addMessage(error.message, 'assistant', 'DeepSeek');
     } finally {
@@ -83,7 +97,8 @@ export function createRequests({
     const uploaded = new Map(readComposer().documents.map((doc) => [doc.id, doc]));
     const name = (id) => documentLabel(uploaded.get(id));
     const lines = impactRoles.flatMap(([role, label]) => roleFiles(role).map(({ id }) => label + ' · ' + name(id)));
-    addMessage(lines.join('\n'), 'user', scenario.name, scenario.color);
+    addMessage(lines.join('\n'), 'user', scenario.name, scenario.color, { attachments: readComposer().documents.map((doc) => ({ id: doc.id, title: documentLabel(doc), format: doc.format, original_url: doc.original_url })) });
+    clearAttachments();
     const revisionIds = [oldRevision, newRevision];
     noteProgress();
     await waitForFiles(revisionIds.filter((id) => uploaded.get(id).format === 'pdf'), 'Распознаю редакции PDF…');
@@ -123,9 +138,41 @@ export function createRequests({
     addMessage(reply.text, 'assistant', 'DeepSeek', '', { generalChat: true });
   }
 
+  async function runWebSearch() {
+    if (isUnavailable() || !canUseModel() || currentId() !== 'search') return;
+    const initialText = readComposer().documents.length ? '' : editorInput.value.trim();
+    hidePicker();
+    const query = await confirmPublicSearch(initialText);
+    if (!query || isUnavailable() || !canUseModel() || currentId() !== 'search') return;
+    const scenario = { name: 'Поиск в интернете', color: currentScenario()?.color };
+    const request = publicSearchRequest(query);
+    setBusy(true);
+    try {
+      addMessage(query, 'user', scenario.name, scenario.color);
+      setPhase('Ищу в интернете…');
+      addResult(await runScenario(request, (progress) => noteProgress(progress, 'Интернет · ')), scenario, request);
+    } catch (error) {
+      addMessage(error.message, 'assistant', scenario.name, scenario.color);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function assistSearch(request, sources, initialText = '') {
+    setPhase('Подтвердите отправку в DeepSeek…');
+    const next = await approveSearchModel(request, sources, initialText);
+    if (!next) return;
+    setPhase('DeepSeek анализирует вопрос…');
+    const run = await runScenario(next, noteProgress);
+    const issue = searchModelIssue(run.result);
+    if (issue) addMessage(issue, 'assistant', 'DeepSeek');
+    else addResult(run, { name: 'DeepSeek' }, next);
+  }
+
   async function run() {
     if (isUnavailable() || inputIssue()) return;
     const { documents, mentionIds, summaryFormat, selectedCategories, fullCategories } = readComposer();
+    submittedDocumentNames = Object.fromEntries(documents.map((doc) => [doc.id, documentLabel(doc)]));
     const text = editorInput.hidden ? '' : editorInput.value.trim();
     const scenario = currentScenario();
     const id = currentId();
@@ -133,7 +180,7 @@ export function createRequests({
       notice('Выберите сценарий через $ или документ через @ из подсказок.');
       return;
     }
-    const followUp = ['search', 'consultation'].includes(id) && shortDeadlineQuestion.test(text)
+    const followUp = id === 'search' && shortDeadlineQuestion.test(text)
       ? deadlineFollowUp(text, latestAssistantMessage(), scope())
       : null;
     if (followUp && !followUp.document) {
@@ -154,12 +201,18 @@ export function createRequests({
         editorInput.value = '';
         addMessage(text, 'user', scenario.name, scenario.color);
         addMessage(reply.message, 'assistant', scenario.name, scenario.color, { libraryResult: { ...reply, query: text } });
+        if (canUseModel()) {
+          const localRequest = await librarySourcesRequest(reply, text);
+          const local = localRequest ? await runScenario(localRequest, noteProgress) : null;
+          await assistSearch(localRequest, local?.result.sources || [], text);
+        }
         return;
       }
 
       const spec = workflow.get(id);
       const document_ids = documents.map(({ id }) => id);
-      const selected = followUp ? [followUp.document] : scope();
+      const searchMentions = id === 'search' ? (followUp ? [followUp.document.id] : mentionIds) : [];
+      const selected = searchMentions.length ? documents.filter((doc) => searchMentions.includes(doc.id)) : scope();
       const eligible = selected.filter(accepts);
       const scopedIds = new Set(selected.map(({ id }) => id));
       if (id !== 'spelling') {
@@ -188,22 +241,22 @@ export function createRequests({
         permissions.allow_model = true;
         permissions.full_text = { document_id: pdf.id, version: pdf.version, approved: true };
       }
-      if (id === 'consultation' && !scoped.length) {
-        if (!await approveTransfer('В веб-поиск DeepSeek уйдёт этот публичный вопрос:\n\n' + text)) return;
-        permissions.allow_web = true;
-      }
       const request = {
-        scenario_id: id, query, document_ids, mention_ids: followUp ? [followUp.document.id] : mentionIds, permissions,
+        scenario_id: id, query, document_ids, mention_ids: searchMentions, permissions,
         versions: Object.fromEntries(scoped.filter(({ version }) => version).map((doc) => [doc.id, doc.version])),
-        ...(permissions.allow_web && { public_query: text }),
         ...(categories.length && { parameters: [{ id: 'full_ai', categories }] }),
       };
       if (!editorInput.hidden) editorInput.value = '';
-      const attachments = scoped.map((doc) => documentLabel(doc));
+      const attachments = refreshed.map((doc) => ({ id: doc.id, title: documentLabel(doc), format: doc.format, original_url: doc.original_url }));
       const title = scenario.name + (id === 'summary' && summaryFormat === 'tasks' ? ' · Таблица поручений' : '');
-      addMessage([text, ...attachments].filter(Boolean).join('\n'), 'user', title, scenario.color);
+      addMessage(text, 'user', title, scenario.color, { attachments });
+      clearAttachments();
       noteProgress();
-      addResult(await runScenario(request, noteProgress), scenario, request);
+      const run = await runScenario(request, noteProgress);
+      addResult(run, scenario, request);
+      if (id === 'search' && canUseModel() && run.state === 'completed') {
+        await assistSearch(request, run.result.sources || []);
+      }
     } catch (error) {
       if (error.name === 'AbortError') notice('Ожидание остановлено. Распознавание файлов продолжается.');
       else addMessage(error.message, 'assistant', 'Докозавр', scenario?.color);
@@ -213,5 +266,5 @@ export function createRequests({
     }
   }
 
-  return { run, sendExcerpt, stopOcrWait: () => recognitionWait?.abort() };
+  return { run, runWebSearch, sendExcerpt, stopOcrWait: () => recognitionWait?.abort() };
 }

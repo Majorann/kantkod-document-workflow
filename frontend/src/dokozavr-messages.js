@@ -1,4 +1,4 @@
-import { $, el, button } from "./dokozavr-dom.js";
+import { $, el, button, fileIcon } from "./dokozavr-dom.js";
 import { hex } from "./dokozavr-presets.js";
 import { renderResult, renderLibraryResult } from "./dokozavr-result.js";
 
@@ -77,6 +77,17 @@ export function createMessageView({ canUseModel, sendExcerpt, attachSearchResult
         node.append(markdown(m.text));
       } else if (!m.result) {
         node.append(document.createTextNode(m.text));
+      }
+      if (m.attachments?.length) {
+        const files = el('div', undefined, 'message-attachments');
+        for (const file of m.attachments) {
+          const link = el('a', undefined, 'message-file');
+          link.title = file.title;
+          link.href = file.original_url || '/workspace.html#/library';
+          link.target = '_blank'; link.rel = 'noopener';
+          link.append(fileIcon(file.format), el('span', file.title)); files.append(link);
+        }
+        node.append(files);
       }
       const map = readLogicMap(m.logicMap);
       if (map) node.append(logicMapView(map));

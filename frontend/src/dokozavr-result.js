@@ -14,6 +14,10 @@ const findingCodes = {
 };
 const analysisStates = { completed: "Завершён", failed: "Прерван", cancelled: "Отменён" };
 const operationStates = { partial: "Проверка выполнена частично", unavailable: "Проверка недоступна" };
+const summaryTopics = {
+  purpose: "Назначение", provisions: "Ключевые положения", obligations: "Обязательства",
+  deadlines: "Сроки", responsible: "Ответственные", decisions: "Решения",
+};
 const aiStates = {
   completed: "DeepSeek ответил",
   partial: "DeepSeek обработал часть данных",
@@ -22,6 +26,7 @@ const aiStates = {
   unavailable: "DeepSeek недоступен",
 };
 const urgent = new Set(["needs_review", "not_checked", "unavailable"]);
+let nextQuoteId = 0;
 
 function element(tag, text, cls) {
   const node = document.createElement(tag);
@@ -45,15 +50,28 @@ function sourceLink(value, title, web = false) {
   }
 }
 
-function openSource(source) {
+function openSource(source, compact = false) {
   const address = source.legacy ? "PDF · стр. " + source.page : locationLabel(source);
-  return sourceLink(source.original_url || source.pdf_url, source.title + " · " + address);
+  const label = compact ? address.replace(/^PDF · /, "") : address;
+  return sourceLink(source.original_url || source.pdf_url, source.title + " · " + label);
 }
 
-function sourceCard(source, approve) {
+function sourceCard(source, approve, compact) {
   const item = element("li");
-  item.append(openSource(source));
-  if (source.quote) item.append(element("blockquote", source.quote));
+  const link = openSource(source, compact);
+  if (compact) {
+    link.className = "source-pill";
+    if (source.quote) {
+      const quote = element("span", source.quote, "source-preview");
+      quote.id = "source-quote-" + ++nextQuoteId;
+      quote.setAttribute("role", "tooltip");
+      link.setAttribute("aria-describedby", quote.id);
+      if (link.tagName !== "A") link.tabIndex = 0;
+      item.append(quote);
+    }
+  }
+  item.append(link);
+  if (!compact && source.quote) item.append(element("blockquote", source.quote));
   if (approve && source.quote?.length <= 1200 && /^[a-f0-9]{64}$/.test(source.id)) {
     const button = element("button", "Отправить выдержку в DeepSeek");
     button.type = "button";
@@ -63,9 +81,9 @@ function sourceCard(source, approve) {
   return item;
 }
 
-function listOfSources(sources, approve) {
-  const list = element("ul");
-  list.append(...sources.map((source) => sourceCard(source, approve)));
+function listOfSources(sources, approve, compact = false) {
+  const list = element("ul", "", compact ? "source-pills" : "");
+  list.append(...sources.map((source) => sourceCard(source, approve, compact)));
   return list;
 }
 
@@ -118,9 +136,68 @@ function deadlineTable(result) {
   return wrapper;
 }
 
+function summaryContent(rows, sourcesFor, markdown) {
+  const content = element("div", "", "summary-content");
+  const deadlines = new Map();
+  const references = [];
+  const excerpts = [];
+  for (const row of rows) {
+    const sources = sourcesFor(row);
+    if (row.code === "ai_task_table" || row.code === "local_task_table") {
+      if (row.code === "ai_task_table") content.append(element("p", findingLabel(row) + " · " + row.title, "finding-status"));
+      content.append(markdown(row.detail));
+      continue;
+    }
+
+    const source = sources[0];
+    const deadline = row.code === "local_document_deadline";
+    const reference = row.code === "local_document_reference";
+    const excerpt = row.status === "confirmed" && row.title === "Выдержка из документа";
+    let title = row.title;
+    if (deadline && source && title.startsWith(source.title + " · ")) title = title.slice(source.title.length + 3);
+    if (excerpt) title = summaryTopics[row.topic] || source?.title || title;
+    if (reference) title = source?.title || title;
+    const entry = element("div", "", "summary-entry");
+    entry.append(element("h3", deadline || reference || excerpt ? title : findingLabel(row) + " · " + title,
+      urgent.has(row.status) || row.status === "potential" ? "finding-status" : ""));
+    const detail = row.detail || (reference ? source?.quote : "");
+    if (detail && detail !== row.title) entry.append(element("p", detail));
+    if (sources.length) entry.append(listOfSources(sources, null, true));
+
+    if (deadline && source) {
+      const key = source.document_id;
+      if (!deadlines.has(key)) {
+        const group = element("section", "", "summary-document");
+        group.append(element("h2", source.title));
+        deadlines.set(key, group);
+      }
+      deadlines.get(key).append(entry);
+    } else if (reference) references.push(entry);
+    else if (excerpt) excerpts.push(entry);
+    else content.append(entry);
+  }
+  content.append(...deadlines.values());
+  for (const [title, entries] of [["Выдержки из документов", excerpts], ["Связанные документы", references]]) {
+    if (!entries.length) continue;
+    if (content.childElementCount) {
+      const details = element("details", "", "summary-details");
+      details.append(element("summary", title), ...entries);
+      content.append(details);
+    } else {
+      content.append(element("h2", title), ...entries);
+    }
+  }
+  return content;
+}
+
 export function renderResult(result, request, runState, sendExcerpt, markdown, scopeNames = {}) {
   const area = element("section", "", "dokozavr-sources");
   const { findings = [], sources = [], operations = [], ai = [], coverage = [], errors = [], limitations = [] } = result;
+  const scenario = result.scenario_id ?? request?.scenario_id;
+  const singleOperation = operations.length === 1 ? operations[0].operation : null;
+  const isSearch = (scenario ?? singleOperation) === "search" || (scenario === "consultation" && request?.permissions?.allow_model);
+  const isSummary = scenario === "summary" || singleOperation === "summary";
+  const compact = isSearch || isSummary;
   const byId = new Map(sources.map((source) => [source.id, source]));
   const references = (row) => row.source_ids.map((id) => byId.get(id)).filter(Boolean);
   const name = (id) => scopeNames[id] || sources.find(({ document_id }) => document_id === id)?.title || id;
@@ -128,7 +205,9 @@ export function renderResult(result, request, runState, sendExcerpt, markdown, s
     && operations.some(({ operation }) => ["search", "summary", "consultation"].includes(operation))
     ? (items) => sendExcerpt(items, request) : null;
 
-  if (runState) area.append(element("p", "Анализ · " + (analysisStates[runState] || runState), "analysis-state"));
+  if (runState && !(compact && runState === "completed")) {
+    area.append(element("p", "Анализ · " + (analysisStates[runState] || runState), "analysis-state"));
+  }
   for (const entry of ai) {
     const label = aiStates[entry.state];
     if (label) area.append(element("p", [label, entry.reason].filter(Boolean).join(" · "), "result-status"));
@@ -162,28 +241,42 @@ export function renderResult(result, request, runState, sendExcerpt, markdown, s
 
   const rows = findings.filter(({ operation }) => !["package", "change_impact"].includes(operation));
   const rendered = new Set();
-  for (const row of rows) {
-    if (row.code === "verified_reply_deadline") {
+  if (isSummary) {
+    const content = summaryContent(rows.filter((row) => row.detail || urgent.has(row.status)
+      || row.status === "potential" || row.status === "confirmed"), (row) => {
       const items = references(row);
       items.forEach((source) => rendered.add(source.id));
-      if (items.length) area.append(listOfSources(items));
-      continue;
+      return items;
+    }, markdown);
+    if (content.childElementCount) area.append(content);
+  } else {
+    for (const row of rows) {
+      if (row.code === "verified_reply_deadline") {
+        const items = references(row);
+        items.forEach((source) => rendered.add(source.id));
+        if (items.length) area.append(listOfSources(items, null, isSearch));
+        continue;
+      }
+      if (row.code === "ai_search") {
+        area.append(element("p", row.detail));
+      } else if (["ai_task_table", "local_task_table"].includes(row.code)) {
+        area.append(markdown(row.detail));
+      } else if (row.detail || urgent.has(row.status) || row.status === "potential" || row.status === "confirmed") {
+        area.append(element("p", findingLabel(row) + " · " + row.title, "finding-status"));
+        if (row.detail && row.detail !== row.title) area.append(element("p", row.detail));
+      } else continue;
+      const items = references(row);
+      items.forEach((source) => rendered.add(source.id));
+      if (items.length) area.append(listOfSources(items, approve, isSearch));
     }
-    if (["ai_task_table", "local_task_table"].includes(row.code)) {
-      area.append(markdown(row.detail));
-    } else if (row.detail || urgent.has(row.status) || row.status === "potential" || row.status === "confirmed") {
-      area.append(element("p", findingLabel(row) + " · " + row.title, "finding-status"));
-      if (row.detail && row.detail !== row.title) area.append(element("p", row.detail));
-    } else continue;
-    const items = references(row);
-    items.forEach((source) => rendered.add(source.id));
-    if (items.length) area.append(listOfSources(items, approve));
   }
   if (!operations.length && request && (result.markdown || result.summary) && result.web_status !== "cited") {
     area.append(markdown(result.markdown || result.summary));
   }
   if (result.web_status === "cited") {
-    area.append(markdown(result.markdown));
+    const webHeading = "### По интернет-источникам";
+    const offset = result.markdown.indexOf(webHeading);
+    area.append(markdown(offset >= 0 ? result.markdown.slice(offset) : result.markdown));
     const links = element("ul");
     for (const source of result.web_sources) {
       const row = element("li");
@@ -195,25 +288,36 @@ export function renderResult(result, request, runState, sendExcerpt, markdown, s
 
   if (!isImpact && !packageRows.length) {
     const remaining = sources.filter(({ id }) => !rendered.has(id));
-    if (remaining.length) area.append(listOfSources(remaining.slice(0, 3), approve));
-    if (remaining.length > 3) {
+    const visible = isSummary ? 0 : 3;
+    if (remaining.length && visible) area.append(listOfSources(remaining.slice(0, visible), approve, compact));
+    if (remaining.length > visible) {
       const more = element("details");
-      more.append(element("summary", "Другие источники · " + (remaining.length - 3)), listOfSources(remaining.slice(3), approve));
+      more.append(element("summary", "Другие источники · " + (remaining.length - visible)),
+        listOfSources(remaining.slice(visible), isSummary ? null : approve, compact));
       area.append(more);
     }
   }
   if (approve && operations.some(({ operation }) => operation === "summary")) {
-    const items = sources.filter(({ quote }) => quote.length <= 1200).slice(0, 8);
+    const items = sources.filter(({ quote }) => quote.length <= 1200);
     if (items.length) {
       const send = element("button", request.query?.startsWith("Таблица поручений") ? "Заполнить таблицу с DeepSeek" : "Собрать сводку с DeepSeek");
       send.type = "button";
-      send.onclick = () => approve(items);
+      send.onclick = () => approve(items.slice(0, 8));
       area.append(send);
+      if (isSummary) {
+        const individual = items.filter(({ id }) => /^[a-f0-9]{64}$/.test(id));
+        if (individual.length) {
+          const details = element("details", "", "summary-details");
+          details.append(element("summary", "Отправить отдельную выдержку в DeepSeek"),
+            listOfSources(individual, approve, true));
+          area.append(details);
+        }
+      }
     }
   }
 
-  const details = element("details", "", "result-coverage");
-  details.append(element("summary", "Охват и ограничения"));
+  const details = element("details", "", compact ? "result-coverage compact-coverage" : "result-coverage");
+  details.append(element("summary", compact ? "Охват" : "Охват и ограничения"));
   const skipped = new Set();
   for (const operation of coverage) {
     if (operation.blocks_total != null) {
@@ -223,9 +327,19 @@ export function renderResult(result, request, runState, sendExcerpt, markdown, s
     }
     for (const doc of operation.documents) {
       const title = name(doc.document_id);
-      const pages = doc.total_pages != null ? " · страниц с текстом " + (doc.text_pages ?? 0) + " из " + doc.total_pages : "";
-      const processed = doc.fully_processed_pages != null ? " · полностью обработано " + doc.fully_processed_pages : "";
-      details.append(element("p", title + pages + processed));
+      const pages = doc.total_pages != null
+        ? compact ? (doc.text_pages ?? 0) + "/" + doc.total_pages + " стр. с текстом"
+          : "страниц с текстом " + (doc.text_pages ?? 0) + " из " + doc.total_pages
+        : "";
+      const processed = doc.fully_processed_pages != null ? "полностью обработано " + doc.fully_processed_pages : "";
+      if (compact) {
+        const row = element("p", "", "coverage-document");
+        row.append(element("span", title));
+        if (pages || processed) row.append(element("span", [pages, processed].filter(Boolean).join(" · "), "coverage-count"));
+        details.append(row);
+      } else {
+        details.append(element("p", [title, pages, processed].filter(Boolean).join(" · ")));
+      }
       if (doc.reason) {
         details.append(element("p", doc.reason));
         if (doc.state === "skipped" || doc.state === "partial") skipped.add(title + " · " + doc.reason);
@@ -243,7 +357,7 @@ export function renderLibraryResult(result, onAttach) {
   const area = element("section", "", "dokozavr-sources");
   if (result.answer) area.append(element("p", result.answer));
   if (result.evidence.length) {
-    area.append(listOfSources(result.evidence.map((entry) => ({ ...entry, legacy: true }))));
+    area.append(listOfSources(result.evidence.map((entry) => ({ ...entry, legacy: true })), null, true));
   }
   for (const card of result.documents.slice(0, 20)) {
     const entry = element("p");

@@ -150,8 +150,10 @@ def answer_reply_deadline(query: str, texts: list[Text], output) -> list[Source]
         kinds = {"primary"} if primary else {"repeat"} if repeated else set()
         sources = add_local_deadlines(texts, output, kinds)
         if sources:
-            output.summary = ("Сроки по отдельным документам. Если они различаются, "
-                              "сверьте редакцию и применимость актов.")
+            titles = {source.document_id: source.title for source in sources}
+            names = ", ".join(f"«{title}»" for title in titles.values())
+            output.summary = (f"Сверьте пункты о сроках в следующих документах: {names}. "
+                              "Проверьте даты, действующие редакции и применимость к вашему обращению.")
             return sources
     if lookup and (not number or not (dates or years)):
         return None

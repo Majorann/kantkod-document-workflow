@@ -25,7 +25,6 @@ export function createComposer({
     summary: ['Сводка', 'Что выделить в сводке? (необязательно)', 'Собрать сводку'],
     package: ['Проверка комплекта', '', 'Проверить комплект'],
     change_impact: ['Сверка срока', '', 'Сверить срок'],
-    consultation: ['Консультация', 'Задайте вопрос', 'Отправить'],
     spelling: ['Орфография', '', 'Проверить орфографию'],
     full_ai: ['Полная ИИ-проверка', 'Что проверить? (необязательно)', 'Проверить с DeepSeek'],
   };
@@ -51,7 +50,7 @@ export function createComposer({
     ? pendingInstructions : ['instruction-default'];
   const accepts = (doc) => workflow.get(currentId())?.draft.formats.includes(doc.format);
   const scope = () => {
-    const ids = currentId() === 'change_impact' ? roleValues() : mentionIds;
+    const ids = currentId() === 'change_impact' ? roleValues() : [];
     return documents.filter(({ id }) => !ids.length || ids.includes(id));
   };
 
@@ -82,7 +81,7 @@ export function createComposer({
       fullCategories = catalog.categories || {};
       modelAvailable = catalog.wizard === 'available';
       modelIssue = catalog.wizard_unavailable_reason;
-      const entries = [...catalog.builtins, ...custom.map(({ id, ...draft }) => {
+      const entries = [...catalog.builtins.filter(({ id }) => id !== 'consultation'), ...custom.map(({ id, ...draft }) => {
         const operations = draft.operations.map((operation) => definitions.get(operation.id));
         const unavailable = operations.filter((operation) => !operation?.available);
         return {
@@ -98,12 +97,14 @@ export function createComposer({
         const { id, draft } = entry;
         workflow.set(id, entry);
         return {
-          id, name: modes[id]?.[0] || draft.title, description: draft.description, prompt: draft.instruction,
+          id, name: modes[id]?.[0] || draft.title,
+          description: id === 'search' ? 'Поиск по прикреплённым файлам, библиотеке или открытым интернет-источникам.' : draft.description,
+          prompt: draft.instruction,
           outputFormat: '', color: colors[draft.color] || '#a4a7b2', icon: icons[draft.icon] || 'custom',
           isBuiltIn: Boolean(modes[id]), createdAt: stamp(), updatedAt: stamp(), jurisdiction: '', sources: '',
         };
       });
-      setScenarios([...known, ...getScenarios().filter(({ id }) => !workflow.has(id))]);
+      setScenarios([...known, ...getScenarios().filter(({ id }) => !workflow.has(id) && id !== 'consultation')]);
       catalogIssue = '';
     } catch (error) {
       catalogIssue = error.message || 'Каталог сценариев недоступен. Обновите страницу.';
@@ -128,11 +129,6 @@ export function createComposer({
     if (id === 'full_ai' && selectedCategories?.length === 0) return 'Отметьте хотя бы одну проверку PDF.';
     if (id === 'search' && !text) return showMissing ? 'Введите номер документа или вопрос.' : '';
     if (id === 'search' && !documents.length && text.length > 400) return 'Для поиска по библиотеке сократите запрос до 400 символов.';
-    if (id === 'consultation' && !documents.length && !modelAvailable) return modelIssue || 'Веб-поиск DeepSeek недоступен.';
-    if (id === 'consultation' && !text) return showMissing ? 'Введите вопрос.' : '';
-    if (id === 'consultation' && !documents.length) {
-      if (text.length > 1000 || text.includes('@')) return 'Введите публичный вопрос до 1000 символов без упоминаний @.';
-    }
     const eligible = scope().filter(accepts);
     if (id === 'change_impact') {
       const roles = roleValues();
@@ -150,7 +146,7 @@ export function createComposer({
     }
     for (const operation of spec.operations) {
       const count = eligible.filter(({ format }) => operation.formats.includes(format)).length;
-      if (count > operation.max_documents) return 'Оставьте один PDF в области запуска. Можно выбрать его через @.';
+      if (count > operation.max_documents) return 'Оставьте один PDF для этого сценария.';
       if (count < operation.min_documents && id !== 'search') return 'Для «' + operation.title + '» нужны ' + formatsLabel(operation.formats) + '.';
     }
     return '';
@@ -161,7 +157,7 @@ export function createComposer({
     editorInput.style.height = 'auto';
     if (!editorInput.hidden) editorInput.style.height = Math.min(120, editorInput.scrollHeight) + 'px';
     const issue = inputIssue();
-    $('scenario-issue').textContent = phase || inputIssue(currentId() !== 'search');
+    $('scenario-issue').textContent = phase || (busy ? '' : inputIssue(currentId() !== 'search'));
     $('scenario-progress').hidden = !(busy || loading);
     $('send').disabled = loading || busy || Boolean(issue);
     $('attach').disabled = loading || busy || !workflow.has(currentId());
@@ -171,7 +167,12 @@ export function createComposer({
   function renderOptions() {
     const container = $('scenario-options');
     container.replaceChildren();
-    if (currentId() === 'summary') {
+    if (currentId() === 'search' && workflow.has('search')) {
+      const web = button('Искать в интернете', runWebSearch, 'web-search-action');
+      web.disabled = busy || loading || !modelAvailable;
+      if (!modelAvailable) web.title = modelIssue || 'Веб-поиск DeepSeek недоступен.';
+      container.append(web);
+    } else if (currentId() === 'summary') {
       const formats = el('div', undefined, 'summary-formats');
       formats.setAttribute('role', 'group');
       formats.setAttribute('aria-label', 'Формат сводки');
@@ -382,7 +383,6 @@ export function createComposer({
       const engine = doc.image_ocr.engine === 'deepseek' ? 'DeepSeek' : 'Windows';
       return doc.image_ocr.reason || 'Распознано · ' + engine;
     }
-    if (mentionIds.length && !mentionIds.includes(doc.id)) return 'Вне области запуска';
     if (doc.format === 'pdf') return recognition.get(doc.id) || doc.reason || recognitionIssue;
     return doc.reason || '';
   }
@@ -501,13 +501,11 @@ export function createComposer({
     const query = token.query.toLocaleLowerCase('ru');
     showPicker('token', isScenario ? 'Сценарии' : 'Упомянуть документ', trigger);
     if (isScenario && !query) {
-      for (const [id, label] of [[null, 'Поиск по умолчанию'], ['chat', modes.chat[0]]]) {
-        picker.append(button(label, () => {
-          if (token.start != null) editorInput.setRangeText('', token.start, token.end, 'end');
-          selectScenario(id);
-          focusComposer();
-        }));
-      }
+      picker.append(button(modes.chat[0], () => {
+        if (token.start != null) editorInput.setRangeText('', token.start, token.end, 'end');
+        selectScenario('chat');
+        focusComposer();
+      }));
     }
     const options = isScenario
       ? launchChoices()
@@ -516,7 +514,7 @@ export function createComposer({
       .some((label) => label?.toLocaleLowerCase('ru').includes(query)))) {
       const reason = isScenario && workflow.get(item.id)?.unavailable_reasons?.join(' ');
       picker.append(button((isScenario ? '' : '@') + (item.name || documentLabel(item)) + (reason ? ' · ' + reason : ''), () => {
-        if (token.start != null) editorInput.setRangeText('', token.start, token.end, 'end');
+        if (token.start != null) editorInput.setRangeText(isScenario ? '' : documentLabel(item), token.start, token.end, 'end');
         if (isScenario) selectScenario(item.id);
         else {
           mentionIds = [...new Set([...mentionIds, item.id])];
@@ -790,12 +788,13 @@ export function createComposer({
 
   const canUseModel = () => modelAvailable;
   const isBusy = () => busy || loading;
-  const { run, sendExcerpt, stopOcrWait } = createRequests({
+  const { run, runWebSearch, sendExcerpt, stopOcrWait } = createRequests({
     addMessage, latestAssistantMessage, recentChatContext, accepts, canUseModel, currentId, currentScenario, documentLabel, editorInput, hidePicker,
     inputIssue, isUnavailable: () => isBusy() || isChangingRoom(), notice, refreshRecognition, roleFiles, scope, showOcr, workflow,
     setOcrWaiting: (waiting) => { $('stop-ocr-wait').hidden = !waiting; },
     readComposer: () => ({ documents, mentionIds, summaryFormat, selectedCategories, fullCategories }),
     replaceDocuments: (fresh) => { documents = fresh; },
+    clearAttachments: () => { documents = []; mentionIds = []; impact = {}; pendingInstructions = []; attachmentIssues = []; renderChips(); },
     setBusy(value) {
       busy = value;
       if (!busy) phase = '';
@@ -821,7 +820,8 @@ export function createComposer({
     attachmentIssues = saved?.attachmentIssues || [];
     selectedCategories = saved?.selectedCategories ?? null;
     hidePicker();
-    selected = isDisconnected(saved?.selected) ? null : saved?.selected || null;
+    const restored = saved?.selected === 'consultation' ? 'search' : saved?.selected;
+    selected = isDisconnected(restored) ? null : restored || null;
   }
   return {
     attachSearchResult, canUseModel, isBusy, launchChoices, loadWorkflow, readDraft, refreshRecognition,

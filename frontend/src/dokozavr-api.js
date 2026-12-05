@@ -41,7 +41,7 @@ export async function waitForRecognition(ids, onWait, signal) {
 export async function runScenario(body, onProgress) {
   let run = await sendJson(`${api}/runs`, "POST", body);
   while (!finalStates.has(run.state)) {
-    onProgress(run.progress);
+    onProgress(run.progress, run);
     await new Promise((resolve) => setTimeout(resolve, 1000));
     run = await readJson(`${api}/runs/${encodeURIComponent(run.id)}`);
   }

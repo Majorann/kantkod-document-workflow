@@ -165,10 +165,16 @@ def request_chat(messages: list[dict[str, str]]) -> str:
     return content.strip()
 
 
-def request_web(public_question: str, *, read_url: bool = False) -> dict[str, Any]:
+def request_web(public_question: str, *, read_url: bool = False, automatic: bool = False) -> dict[str, Any]:
     if not live_available():
         raise ModelUnavailable("DeepSeek web tools are unavailable.")
     tool = "deepseek_read_url" if read_url else "deepseek_web_search"
+    source_instructions = (
+        "Если ответ следует из условий вопроса, ответь рассуждением без веб-инструмента. "
+        "Используй интернет, только когда нужен внешний факт или проверка источника. "
+        if automatic else
+        "Для публичного вопроса ответь по найденным источникам. Начни с вывода, доступного по источникам. "
+    )
     body = {
         "model": "deepseek-flash",
         **_thinking(True),
@@ -177,7 +183,7 @@ def request_web(public_question: str, *, read_url: bool = False) -> dict[str, An
         "messages": [
             {"role": "system", "content": (
                 "Ответь по-русски кратким обычным текстом без Markdown, URL и списка ссылок. "
-                "Для публичного вопроса ответь по найденным источникам. Начни с вывода, доступного по источникам. "
+                f"{source_instructions}"
                 "Если конкретный акт нельзя идентифицировать, назови недостающий реквизит. "
                 "Используй веб-инструмент, если нужны внешние факты или чтение публичной страницы. "
                 "Для действующей редакции сначала найди официальную публикацию и отдельно проверь "

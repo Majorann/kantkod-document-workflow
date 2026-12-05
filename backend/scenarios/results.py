@@ -15,6 +15,7 @@ class Output:
     web_status: WebStatus = "off"
     web_markdown: str = ""
     web_sources: list[WebSource] = field(default_factory=list)
+    needs_web: bool = False
     actions: list[Action] = field(default_factory=list)
     limitations: list[Issue] = field(default_factory=list)
     errors: list[Issue] = field(default_factory=list)

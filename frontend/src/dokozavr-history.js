@@ -1,4 +1,4 @@
-import { $, button, el, reduced } from "./dokozavr-dom.js";
+import { $, button, el, icon, fileIcon, reduced } from "./dokozavr-dom.js";
 
 const messagePrefix = 'dinocube.message.v1.';
 const activeKey = 'dinocube.active.v1';
@@ -12,7 +12,11 @@ export function createChatHistory({
   const entries = new Map();
   const drafts = new Map();
   const formattedReplies = new Set();
-  const render = (message) => renderMessage(message, (dispose) => formattedReplies.add(dispose));
+  const render = (message) => {
+    const node = renderMessage(message, (dispose) => formattedReplies.add(dispose));
+    node.dataset.messageId = message.messageId || '';
+    return node;
+  };
   let room = uid();
   let visibleMessageCount = 0;
   let latestThreadMessageAt = -Infinity;
@@ -40,7 +44,7 @@ export function createChatHistory({
   }
 
   function addMessage(text, role, title = '', color = '', extra = {}) {
-    const message = { text, role, title, color, ...extra, room, at: Date.now() };
+    const message = { text, role, title, color, ...extra, room, at: Date.now(), messageId: uid() };
     const key = messagePrefix + uid();
     entries.set(key, message);
     try {
@@ -59,6 +63,7 @@ export function createChatHistory({
       renderThread();
     }
     if ($('history').classList.contains('open')) renderRooms();
+    if ($('filesPanel').classList.contains('open')) renderFiles();
   }
   function scrollToLatest() {
     const log = $('log');
@@ -105,17 +110,83 @@ export function createChatHistory({
     const rooms = new Map();
     for (const message of [...entries.values()].sort((a, b) => a.at - b.at)) {
       const first = rooms.get(message.room);
-      rooms.set(message.room, { title: first?.title || message.text, at: message.at });
+      rooms.set(message.room, { title: first?.title || message.text || message.attachments?.[0]?.title || 'Чат', at: message.at, scenario: first?.scenario || (message.role === 'user' ? message.title : ''), hasFiles: first?.hasFiles || !!message.attachments?.length });
     }
     const ordered = [...rooms].sort((a, b) => b[1].at - a[1].at);
     $('rooms').replaceChildren(...ordered.map(([id, item]) => {
       const row = button(item.title.slice(0, 82), () => switchRoom(id));
-      row.append(el('small', historyDate.format(new Date(item.at))));
+      const meta = el('small', undefined, 'room-meta');
+      if (item.hasFiles) { const mark = icon('clip'); mark.setAttribute('aria-label', 'Есть вложения'); mark.removeAttribute('aria-hidden'); meta.append(mark); }
+      meta.append(document.createTextNode([item.scenario, historyDate.format(new Date(item.at))].filter(Boolean).join(' · ')));
+      row.append(meta);
       row.setAttribute('aria-current', room === id);
       return row;
     }));
     if (!rooms.size) $('rooms').textContent = 'Пока нет сохранённых чатов.';
   }
+
+
+  function renderFiles() {
+    const list = $('filesList');
+    const files = [...entries.values()].filter((m) => m.attachments?.length).sort((a, b) => b.at - a.at);
+    list.replaceChildren();
+    for (const message of files) for (const file of message.attachments) {
+      const row = el('div', undefined, 'files-row');
+      const jump = button('', () => goToMessage(message), 'files-jump');
+      jump.title = file.title;
+      jump.append(fileIcon(file.format), el('span', file.title));
+      const menu = el('details', undefined, 'files-menu');
+      const summary = el('summary', '⋯'); summary.setAttribute('aria-label', 'Действия с файлом ' + file.title);
+      const actions = el('div', undefined, 'files-actions');
+      const open = el('a', 'Открыть файл'); open.href = file.original_url || '/workspace.html#/library'; open.target = '_blank'; open.rel = 'noopener';
+      actions.append(open, button('Перейти к сообщению', () => { menu.open = false; goToMessage(message); }));
+      menu.append(summary, actions); row.append(jump, menu);
+      function positionMenu() {
+        const rect = summary.getBoundingClientRect();
+        const width = Math.min(220, window.innerWidth - 16);
+        actions.style.width = width + 'px';
+        actions.style.left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)) + 'px';
+        const height = actions.offsetHeight;
+        actions.style.top = (rect.bottom + height + 8 <= window.innerHeight ? rect.bottom : Math.max(8, rect.top - height)) + 'px';
+      }
+      menu.ontoggle = () => {
+        if (!menu.open) return;
+        list.querySelectorAll('.files-menu[open]').forEach((other) => { if (other !== menu) other.open = false; });
+        positionMenu();
+      };
+      row.oncontextmenu = (event) => { event.preventDefault(); menu.open = true; positionMenu(); summary.focus(); };
+      list.append(row);
+    }
+    if (!files.length) list.append(el('p', 'Вложения из сообщений появятся здесь.'));
+  }
+  function goToMessage(message) {
+    if (isBusy()) { notice('Дождитесь завершения операции.'); return; }
+    if (message.room !== room) switchRoom(message.room);
+    visibleMessageCount = [...entries.values()].filter((m) => m.room === room).length;
+    renderThread();
+    const target = [...$('log').children].find((node) => node.dataset.messageId === message.messageId);
+    target?.scrollIntoView({ block: 'center', behavior: reduced() ? 'auto' : 'smooth' });
+    if (target) { target.tabIndex = -1; target.focus({ preventScroll: true }); }
+    toggleFiles(false);
+  }
+  document.addEventListener('pointerdown', (event) => {
+    if (!event.target.closest('.files-menu')) $('filesList').querySelectorAll('.files-menu[open]').forEach((menu) => { menu.open = false; });
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    const menu = $('filesList').querySelector('.files-menu[open]');
+    if (menu) { menu.open = false; menu.querySelector('summary').focus(); event.stopPropagation(); }
+  });
+  $('filesList').addEventListener('scroll', () => $('filesList').querySelectorAll('.files-menu[open]').forEach((menu) => { menu.open = false; }));
+  window.addEventListener('resize', () => $('filesList').querySelectorAll('.files-menu[open]').forEach((menu) => { menu.open = false; }));
+  function toggleFiles(open) {
+    $('filesPanel').classList.toggle('open', open);
+    $('filesBody').inert = !open;
+    $('filesToggle').setAttribute('aria-expanded', String(open));
+    if (open) renderFiles();
+    else if ($('filesBody').contains(document.activeElement)) $('filesToggle').focus();
+  }
+  $('filesToggle').onclick = () => toggleFiles(!$('filesPanel').classList.contains('open'));
 
   function toggleHistory(open) {
     $('history').classList.toggle('open', open);

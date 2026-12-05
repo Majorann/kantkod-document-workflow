@@ -96,6 +96,9 @@ def web_consultation(context, output):
     if context.mentioned_ids or not context.public_query or "@" in context.public_query:
         output.web_status = "not_used"
         return
+    if context.permissions.allow_model and context.permissions.excerpt_ids and not output.needs_web:
+        output.web_status = "not_used"
+        return
     if not deepseek.live_available():
         output.web_status = "unavailable"
         return
@@ -107,7 +110,8 @@ def web_consultation(context, output):
         PUBLIC_URL.fullmatch(public_query) or (PUBLIC_URL.search(public_query) and READ_PAGE.search(public_query))
     )
     try:
-        reply = deepseek.request_web(public_query, read_url=read_url)
+        automatic = context.permissions.allow_model and not context.attached_ids
+        reply = deepseek.request_web(public_query, read_url=read_url, automatic=automatic)
     except MODEL_ERRORS:
         output.web_status = "unavailable"
         if not output.ai or output.ai.state != "completed":
@@ -115,6 +119,12 @@ def web_consultation(context, output):
         return
     if not reply["used"]:
         output.web_status = "unavailable" if reply["failed"] else "not_used"
+        content = reply["content"]
+        if (not context.attached_ids and context.permissions.allow_model and not reply["failed"]
+                and isinstance(content, str) and content.strip()):
+            output.summary = "Ответ DeepSeek без проверки по источникам."
+            output.add("potential", "Вывод DeepSeek", content.strip()[:4000], code="ai_search")
+            output.ai = AIUse(operation=output.operation, state="completed", requests_attempted=1, requests_succeeded=1)
         return
 
     answer, sources = annotated_answer(reply["content"], reply["annotations"])

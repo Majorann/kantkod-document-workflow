@@ -75,6 +75,24 @@ const phases = {
   blocks: "Проверяю блоки", cross_check: "Сверяю между блоками", done: "Готово",
 };
 
+function LibrarySearchReply({ result }) {
+  return <>
+    <p>{result.message}</p>
+    {result.answer && <p>{result.answer}</p>}
+    {result.evidence.length > 0 && <ul>
+      {result.evidence.map((entry, index) => <li key={index}>
+        <a href={entry.pdf_url} target="_blank" rel="noreferrer">{entry.title} · стр. {entry.page}</a>
+        <blockquote>{entry.quote}</blockquote>
+      </li>)}
+    </ul>}
+    {result.documents.length > 0 && <ul>
+      {result.documents.slice(0, 20).map(({ id, title }) => <li key={id}>
+        <a href={`/api/v1/library/${encodeURIComponent(id)}/pdf`} target="_blank" rel="noreferrer">{title}</a>
+      </li>)}
+    </ul>}
+  </>;
+}
+
 export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAttach, onSendToModel, canReviewPackage, topics = {} }) {
   const [copyState, setCopyState] = useState("");
   const run = turn.run;
@@ -92,7 +110,7 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
   });
   const sendToModel = !pending && !busy ? onSendToModel : null;
   const findings = result?.findings ?? [];
-  const aiSummary = findings.find((item) => item.code === "ai_summary");
+  const aiSummary = findings.find((item) => item.code === "ai_summary" || item.code === "ai_search");
   const aiTable = findings.find((item) => item.code === "ai_task_table");
   const primaryFindings = aiSummary ? [aiSummary] : aiTable ? [] : findings.filter((item) =>
     (item.operation === "search" || item.operation === "summary") && item.status === "confirmed"
@@ -126,6 +144,7 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
         <div className="scenario-reply">
           <h2>КАНТКОД</h2>
           {turn.error && <p className="scenario-error" role="alert">{turn.error}</p>}
+          {turn.libraryResult && <LibrarySearchReply result={turn.libraryResult} />}
           {pending && (
             <div className="scenario-progress" role="status">
               {run?.state === "cancelling" ? "Останавливаю…" : phases[run?.progress.phase ?? "queued"]}
@@ -250,9 +269,9 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
               <button type="button" disabled={busy} onClick={() => onFollowUp(turn)}>
                 <ScenarioIcon name="message" />Уточнить
               </button>
-              <button type="button" disabled={busy} onClick={() => onRerun(turn)}>
+              {!turn.modelReply && <button type="button" disabled={busy} onClick={() => onRerun(turn)}>
                 <ScenarioIcon name="refresh" />Повторить
-              </button>
+              </button>}
             </div>
           )}
         </div>

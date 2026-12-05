@@ -1,0 +1,48 @@
+dialog.public-search-dialog {
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid #676273;
+  border-radius: 18px;
+  background: #272530;
+  color: #f3efff;
+}
+.public-search-dialog::backdrop { background: #15141cbb; }
+.public-search-dialog form, .public-search-dialog label { display: grid; gap: 8px; }
+.public-search-dialog form { gap: 12px; }
+.public-search-dialog h2, .public-search-dialog p { margin: 0; }
+.public-search-dialog textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #676273;
+  border-radius: 8px;
+  background: #1d1b25;
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+.public-search-dialog p { font-size: .86em; color: #d7d1e4; }
+.public-search-dialog pre {
+  max-height: min(32dvh, 18rem);
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid #676273;
+  border-radius: 8px;
+  font: inherit;
+}
+.public-search-dialog form > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.public-search-dialog button {
+  border: 1px solid #676273;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  padding: 6px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+.public-search-dialog button[value="confirm"] { background: #d5c0ff; color: #26212e; }

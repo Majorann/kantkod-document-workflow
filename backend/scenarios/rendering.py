@@ -101,6 +101,7 @@ def consultation_markdown(result: Result, consultation_rows) -> str:
     else:
         if not result.document_ids and result.web_status in ("off", "not_used"):
             lines.append(safe(operation.summary))
+            lines.extend(safe(item.detail) for item in consultation_rows if item.code == "ai_search")
         lines.append(WEB_NOTES[result.web_status])
     return "\n\n".join(lines)
 

@@ -285,6 +285,90 @@ class ScenarioApiTest(unittest.TestCase):
                                  document_ids=ids)
         self.assertEqual({source["document_id"] for source in comparison["sources"]}, {"order", "earlier", "instruction"})
 
+    def test_deadline_search_sends_only_the_selected_complete_clause(self):
+        for doc_id, days in [("order", 10), ("instruction", 15)]:
+            self.pdf(doc_id, [[f"1. Отдел готовит ответ на первичное обращение в течение {days} календарных дней со дня",
+                               "регистрации обращения."]])
+        self.pdf("memo", [["Служебная записка о согласовании проекта."]])
+        args = {
+            "scenario_id": "search", "document_ids": ["order", "instruction", "memo"],
+            "query": "Какие сроки установлены для первичного обращения и какие документы нужно сверить?",
+        }
+        local = self.result(**args)
+        summary = local["operations"][0]["summary"]
+        self.assertIn("«order», «instruction»", summary)
+        self.assertNotIn("«memo»", summary)
+        source = next(item for item in local["sources"] if item["document_id"] == "order")
+        self.assertIn("\n", source["quote"])
+        env = {"DEEPSEEK_MODE": "live", "DEEPSEEK_DATA_TRANSFER_APPROVED": "true", "DEEPSEEK_API_KEY": "synthetic"}
+        reply = deepseek.ModelResponse(mock=False, data={"citations": [
+            {"fragment_id": source["id"], "quote": source["quote"]},
+        ]})
+        with patch.dict(os.environ, env), patch("backend.deepseek._request", return_value=reply) as transport:
+            result = self.result(**args, permissions={"allow_model": True, "excerpt_ids": [source["id"]]})
+            self.assertEqual(result["ai"][0]["state"], "completed")
+            transmitted, = transport.call_args.args[0]["fragments"]
+            self.assertEqual(transmitted["fragment_id"], source["id"])
+            self.assertEqual(json.loads(transmitted["text"])["text"], source["quote"])
+            self.assertEqual(result["sources"], [source])
+
+            transport.reset_mock()
+            rejected = self.result(**args, permissions={"allow_model": True, "excerpt_ids": ["0" * 64]})
+            self.assertEqual(rejected["ai"][0]["state"], "declined")
+            transport.assert_not_called()
+
+    def test_assisted_search_uses_public_query_only_when_model_needs_web(self):
+        order = self.upload("Порядок.docx", word_paragraphs("Срок ответа составляет 10 дней."))
+        instruction = self.upload("Инструкция.docx", word_paragraphs("Срок ответа составляет 15 дней."))
+        args = {
+            "scenario_id": "consultation", "document_ids": [order["id"], instruction["id"]],
+            "query": "Сопоставь внутренние сроки ответа.", "public_query": "Какая редакция публичного акта действует?",
+        }
+        sources = self.result(**{**args, "public_query": ""})["sources"]
+        permissions = {"allow_model": True, "allow_web": True, "excerpt_ids": [source["id"] for source in sources]}
+        answer = {
+            "summary": "В документах указаны разные сроки, 10 и 15 дней.",
+            "citations": [{"fragment_id": source["id"], "quote": source["quote"]} for source in sources],
+            "needs_web": False,
+        }
+        content = "Опубликован акт."
+        public = {
+            "content": content,
+            "annotations": [{"type": "url_citation", "url_citation": {
+                "url": "https://example.test/act", "title": "Публикация", "start_index": 0, "end_index": len(content),
+            }}],
+            "server_tool_calls": [{"calls": [{"type": "deepseek_web_search", "status": "completed"}]}],
+        }
+        env = {"DEEPSEEK_MODE": "live", "DEEPSEEK_DATA_TRANSFER_APPROVED": "true", "DEEPSEEK_API_KEY": "synthetic"}
+        with patch.dict(os.environ, env), patch("backend.deepseek._completion") as transport:
+            transport.return_value = {"content": json.dumps(answer)}
+            local = self.result(**args, permissions=permissions)
+            transport.assert_called_once()
+            finding, = local["findings"]
+            self.assertEqual(finding["code"], "ai_search")
+            self.assertEqual(finding["status"], "potential")
+            self.assertEqual(set(finding["source_ids"]), set(permissions["excerpt_ids"]))
+            self.assertEqual(local["web_status"], "not_used")
+            self.assertNotIn("tools", transport.call_args.args[0])
+
+            transport.reset_mock()
+            transport.side_effect = [{"content": json.dumps({**answer, "needs_web": True})}, public]
+            researched = self.result(**args, permissions=permissions)
+            self.assertEqual(transport.call_count, 2)
+            self.assertEqual(researched["web_status"], "cited")
+            web_request = transport.call_args.args[0]
+            self.assertEqual(web_request["messages"][-1]["content"], args["public_query"])
+            self.assertNotIn(args["query"], str(web_request))
+            self.assertNotIn(order["id"], str(web_request))
+
+            transport.side_effect = None
+            transport.return_value = {"content": "Получится пять."}
+            reasoning = self.result(scenario_id="consultation", public_query="Сложи два и три.",
+                                    permissions={"allow_model": True, "allow_web": True})
+            self.assertEqual(reasoning["web_status"], "not_used")
+            self.assertEqual(reasoning["findings"][0]["detail"], "Получится пять.")
+            self.assertIn("Получится пять", reasoning["markdown"])
+
     def test_deadline_comparison_cites_conditional_heading_separately(self):
         before, after, instruction = "old-conditional", "new-conditional", "instruction-conditional"
         text = "1. Отдел готовит ответ на первичное обращение в течение 15 календарных дней со дня регистрации."

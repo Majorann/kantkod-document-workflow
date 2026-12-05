@@ -78,6 +78,14 @@
 #scenario-issue, .attachment-issue { color: #e5c4bd; font-size: .85rem; }
 #scenario-issue:empty, #scenario-options:empty, #composer #chips:empty { display: none; }
 #scenario-options { display: flex; gap: 8px; flex-wrap: wrap; }
+#composer .web-search-action {
+  width: auto;
+  height: auto;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: .85rem;
+}
 .summary-formats { display: inline-flex; flex-wrap: wrap; gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: 12px; }
 #composer .summary-formats button { width: auto; height: auto; min-height: 34px; padding: 5px 10px; border-radius: 8px; font-size: .875rem; }
 #composer .summary-formats button[aria-pressed="true"] { background: #d3cfdf; color: #26232e; }
@@ -228,6 +236,65 @@
 .dokozavr-sources p, .dokozavr-sources details { margin-block: 6px; }
 .dokozavr-sources .analysis-state { color: #d7d1e4; font-size: .87em; }
 .dokozavr-sources .result-status, .finding-status { color: #eccbc3; }
+.dokozavr-sources .source-pills {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+.source-pills li { min-width: 0; max-width: 100%; }
+.dokozavr-sources .source-pills li { margin: 0; }
+.dokozavr-sources .source-pill {
+  display: inline-block;
+  max-width: 100%;
+  padding: 3px 9px;
+  border: 1px solid #6b5b81;
+  border-radius: 999px;
+  background: #d5c0ff12;
+  color: #d5c0ff;
+  font-size: .82em;
+  line-height: 1.4;
+  text-decoration: none;
+}
+.source-pill:is(:hover, :focus-visible) { background: #d5c0ff28; }
+.source-pills button { margin-inline-start: 4px; font-size: .82em; }
+.source-preview {
+  position: absolute;
+  z-index: 2;
+  inset-inline-start: 0;
+  width: max-content;
+  max-width: min(100%, 28rem);
+  transform: translateY(-100%);
+  visibility: hidden;
+  padding: 8px 12px;
+  border: 1px solid #6b5b81;
+  border-radius: 10px;
+  background: #292530;
+  color: #f3efff;
+  box-shadow: 0 4px 16px #12111799;
+  font-size: .85em;
+}
+.source-pills li:has(.source-pill:is(:hover, :focus-visible)) .source-preview,
+.source-preview:hover { visibility: visible; }
+.compact-coverage { color: #c6c3d0; font-size: .82em; }
+.compact-coverage summary { width: fit-content; cursor: pointer; }
+.dokozavr-sources .compact-coverage p { margin-block: 3px; }
+.coverage-document { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+.coverage-count { font-variant-numeric: tabular-nums; }
+.summary-content { display: grid; gap: 8px; margin-block: 10px; }
+.summary-content h2, .summary-content h3 { margin: 0; font-size: .9em; line-height: 1.35; }
+.summary-document { padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: #ffffff06; }
+.summary-document h2 { color: #b7d1cf; }
+.summary-entry { padding-block: 8px; }
+.summary-entry + .summary-entry { border-top: 1px solid var(--line); }
+.dokozavr-sources .summary-entry p { margin-block: 3px; }
+.dokozavr-sources .summary-entry .source-pills { margin-block: 4px 0; }
+.dokozavr-sources .summary-details { margin-block: 3px; font-size: .9em; }
+.summary-details summary { width: fit-content; color: #c6c3d0; cursor: pointer; }
+.dokozavr-sources .summary-details[open] { margin-bottom: 8px; }
 .dokozavr-result-table { overflow: auto; }
 .dokozavr-result-table table { width: 100%; border-collapse: collapse; text-align: left; }
 .dokozavr-result-table :is(th, td) { border: 1px solid #676273; padding: 6px 9px; vertical-align: top; min-width: 6.5rem; }
@@ -271,3 +338,30 @@
 
 #composer #stop-ocr-wait { width: auto; height: auto; padding: .2rem .5rem; border-radius: .4rem; }
 #composer #stop-ocr-wait[hidden] { display: none; }
+.conversation { top: 76px; bottom: max(16px, env(safe-area-inset-bottom)); min-height: 0; }
+#log { flex: 0 1 auto; min-height: 0; overscroll-behavior: contain; scroll-padding: 12px; padding: 12px 6px; }
+#composer { flex: none; align-items: stretch; max-height: min(60dvh, 550px, 100%); overflow: visible; }
+#composer .scenario-fields { min-height: 0; overflow-y: auto; }
+.message-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; white-space: normal; }
+.message-file { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px; color: inherit; overflow-wrap: anywhere; }
+.room-meta { display: flex !important; align-items: center; gap: 5px; }
+.room-meta .glyph { width: 14px; height: 14px; }
+#filesPanel { position: absolute; z-index: 7; right: 18px; top: 72px; width: 44px; height: 44px; border-radius: 50%; overflow: hidden; background: #202027; transition: width .46s var(--ease), height .46s var(--ease), border-radius .46s var(--ease); }
+#filesPanel.open { width: min(340px, calc(100vw - 32px)); height: min(380px, calc(100dvh - 90px)); border-radius: 20px; }
+#filesToggle { position: absolute; z-index: 1; right: 1px; top: 1px; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; }
+#filesBody { height: 100%; width: min(338px, calc(100vw - 34px)); padding: 20px; display: flex; flex-direction: column; gap: 16px; opacity: 0; transition: opacity .12s; }
+#filesPanel.open #filesBody { opacity: 1; transition: opacity .24s .13s; }
+#filesPanel h2 { font-size: 17px; margin: 0; }
+#filesList { min-height: 0; overflow: auto; }
+.files-row { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--line); }
+.files-jump { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 10px 4px; text-align: left; overflow-wrap: anywhere; }
+.files-menu { position: relative; flex: none; }
+.files-menu summary { cursor: pointer; list-style: none; padding: 6px 10px; font-size: 20px; }
+.files-actions { position: fixed; z-index: 20; display: grid; gap: 3px; padding: 5px; background: #34343e; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 30px #0008; }
+.files-actions a, .files-actions button { padding: 8px; text-align: left; color: inherit; }
+@media (max-width: 650px) { #filesPanel { right: 12px; top: 66px; } }
+
+.files-jump > span:last-child, .message-file > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files-jump .file-type-icon, .message-file .file-type-icon { flex: none; }
+
+@media (prefers-reduced-motion: reduce) { #filesPanel, #filesBody, #filesPanel.open #filesBody { transition: none; } }

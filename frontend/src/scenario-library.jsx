@@ -6,7 +6,7 @@ export const scenarioApi = "/api/v1/scenarios";
 
 const operationDetails = {
   consultation: ["Задайте вопрос и прикрепите документы. Для готового сценария доступен веб-поиск по открытым сведениям с отдельного разрешения.", "Поиск ответа по документам. Веб-поиск использует только отдельно разрешённый публичный вопрос.", "Ответ с цитатами и ссылками на источники."],
-  search: ["Прикрепите документы и задайте вопрос.", "Поиск по тексту и извлечённым данным.", "Ответ с цитатами и ссылками на источники."],
+  search: ["Задайте вопрос или введите номер документа.", "Поиск по тексту и извлечённым данным.", "Ответ с цитатами и ссылками на источники."],
   summary: ["Прикрепите документы. Запрос может уточнить тему.", "Извлечение положений, сроков, обязательств и решений по выбранным темам.", "Сводка с цитатами и ссылками на источники."],
   package: ["Прикрепите PDF комплекта. Для сверки сроков приложите оба PDF: проект и инструкцию.", "Проверка связей, реквизитов, приложений и расхождений сроков.", "Замечания, цитаты, ссылки на страницы и пункты для ручной сверки."],
   spelling: ["Прикрепите PDF с исходным текстовым слоем.", "Локальная словарная проверка исходного текста.", "Найденные слова, предложения исправлений и страницы."],
@@ -19,13 +19,17 @@ const colorLabels = { blue: "Синий", teal: "Бирюзовый", green: "З
 
 export function scenarioChoices(catalog, custom) {
   return [
-    ...(catalog?.builtins ?? []).map(({ id, draft }) => ({ ...draft, id, builtin: true })),
+    ...(catalog?.builtins ?? []).filter(({ id }) => id !== "consultation").map(({ id, draft }) => ({
+      ...draft, id, builtin: true,
+      ...(id === "search" && { title: "Поиск", description: "По прикреплённым файлам, библиотеке или открытым интернет-источникам." }),
+    })),
     ...(custom ?? []),
   ];
 }
 
-export function scenarioInputIssue(scenario, documents, catalog, consent, { checkConsent = true, allowWeb = false } = {}) {
+export function scenarioInputIssue(scenario, documents, catalog, consent, { checkConsent = true } = {}) {
   if (!scenario || !catalog) return "Дождитесь загрузки сценария.";
+  if (scenario.id === "search" && !documents.length) return "";
   const unsupported = documents.filter(({ format }) => !scenario.formats.includes(format));
   if (unsupported.length) {
     return "Формат " + wordList([...new Set(unsupported.map(({ format }) => format))])
@@ -35,8 +39,7 @@ export function scenarioInputIssue(scenario, documents, catalog, consent, { chec
     const operation = catalog.operations.find((item) => item.id === id);
     if (!operation?.available) return operation?.unavailable_reason || "Операция сценария недоступна.";
     const count = documents.filter(({ format }) => operation.formats.includes(format)).length;
-    if (count < Math.max(operation.min_documents, allowWeb ? 0 : 1)) {
-      if (scenario.id === "consultation") return "Прикрепите документ или разрешите поиск по открытым интернет-источникам.";
+    if (count < Math.max(operation.min_documents, 1)) {
       return "Для «" + operation.title + "» прикрепите " + wordList(operation.formats) + ".";
     }
     if (count > operation.max_documents) return "Для «" + operation.title + "» выберите через @ один PDF.";
@@ -52,8 +55,8 @@ function ScenarioDetails({ scenario, catalog }) {
   const ai = operations.some(({ definition }) => definition?.ai === "required")
     ? "Требуются DeepSeek и интернет. Передача текста требует отдельного согласия."
     : operations.some(({ definition }) => definition?.ai === "optional")
-      ? scenario.id === "consultation"
-        ? "Работает локально по документам. DeepSeek и интернет нужны для веб-поиска или дополнения ответа с отдельного согласия."
+      ? scenario.id === "search"
+        ? "Поиск по файлам и библиотеке работает локально. Кнопка «Искать в интернете» запрашивает подтверждение публичного вопроса."
         : "Работает локально. DeepSeek и интернет нужны только для дополнения ответа с отдельного согласия."
       : "Локально, без DeepSeek и интернета.";
   const sections = ["Что нужно на входе", "Какие проверки выполняются", "Что будет на выходе"];
@@ -126,7 +129,8 @@ function ScenarioEditor({ draft, catalog, onChange }) {
     <label>Инструкция<textarea rows={3} maxLength={1800} value={draft.instruction}
       onChange={(event) => onChange({ ...draft, instruction: event.target.value })} /></label>
     <fieldset><legend>Проверки</legend>
-      {catalog.operations.map(({ id, title, formats, available, unavailable_reason }) => {
+      {catalog.operations.filter(({ id }) => id !== "consultation" || draft.operations.some((item) => item.id === id))
+        .map(({ id, title, formats, available, unavailable_reason }) => {
         const operation = draft.operations.find((item) => item.id === id);
         const field = id === "summary" ? "topics" : id === "full_ai" ? "categories" : null;
         const choices = field ? catalog[field] : null;

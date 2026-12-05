@@ -3,7 +3,7 @@ import re
 from collections import Counter, defaultdict
 from itertools import groupby
 
-from pydantic import Field, ValidationError
+from pydantic import Field, StrictBool, ValidationError
 
 from .. import deepseek
 from ..checks.package_report import ACT_NUMBER, ACT_NUMBER_SIGN, AMENDED_ACT_LABEL, build_package_report, normalize_number
@@ -171,6 +171,10 @@ class SummaryAnswer(ContextAnswer):
     summary: str = Field(default="", max_length=1600)
 
 
+class SearchAnswer(SummaryAnswer):
+    needs_web: StrictBool = False
+
+
 class TaskRow(Citation):
     task: str = Field(min_length=1, max_length=350)
     owner: str | None = Field(max_length=180)
@@ -231,16 +235,19 @@ def model_excerpts(context, texts, passages, output, instructions, response_type
             del permitted[key]
             continue
         remaining -= len(text)
-        fragments.append(deepseek.Fragment(fragment_id=key, text=text))
+        fragments.append(deepseek.Fragment(
+            fragment_id=key, text=text, document_id=source.document_id if response_type is SearchAnswer else None,
+        ))
     if not fragments:
         output.ai = AIUse(operation=operation, state="declined", reason="Выдержки превышают лимит передачи.")
         return [], None, {}
     try:
+        reasoning = operation == "consultation" or response_type is SearchAnswer
         response = deepseek.request_json(
             fragments, approved_fragment_ids=frozenset(permitted), question=context.query or None,
             case_instructions=context.scenario.instruction, instructions=instructions,
-            max_tokens=8192 if operation == "consultation" else 3000 if response_type is TasksAnswer else 1024,
-            thinking=operation == "consultation",
+            max_tokens=8192 if reasoning else 3000 if response_type is TasksAnswer else 1024,
+            thinking=reasoning,
         )
         if response.mock:
             raise ValueError("Mock response")
@@ -284,14 +291,22 @@ def search(context, texts, output):
     if not query:
         record_text_coverage(output, texts, [])
         return output.unavailable("question_required", "Введите вопрос по прикреплённым документам.")
+    deadline_passages = None
+    explicit = context.permissions.allow_model and bool(context.permissions.excerpt_ids)
     if not context.permissions.allow_model:
         evidence = answer_reply_deadline(query, texts, output)
         if evidence is not None:
             record_text_coverage(output, texts, evidence)
             return output
-    groups = [search_group(text) for text in texts]
-    windows = ranked_windows(query, groups)
-    passages = list({source.id: source for window in windows for source in window}.values())
+    elif context.permissions.excerpt_ids:
+        # Rebuild the same versioned citations shown for the local result, including multi-line clauses.
+        deadline_passages = answer_reply_deadline(query, texts, Output(output.operation))
+    if deadline_passages is None:
+        groups = [search_group(text) for text in texts]
+        windows = ranked_windows(query, groups)
+        passages = list({source.id: source for window in windows for source in window}.values())
+    else:
+        passages = deadline_passages
     record_text_coverage(output, texts, passages)
     # Match exact document numbers against PDF cards, with a separate status if the source cannot be read.
     number = NUMBER.search(query)
@@ -299,7 +314,9 @@ def search(context, texts, output):
         target = normalize_number(number[1])
         matches = [text for text in texts if text.document.pdf and
                    normalize_number(text.document.pdf.entry.number or "") == target]
-        if matches:
+        if matches and explicit:
+            passages = [source for text in matches for source in number_sources(text, target)]
+        elif matches:
             output.summary = "Найдены прикреплённые PDF по номеру в карточке."
             for text in matches:
                 sources = number_sources(text, target)
@@ -315,23 +332,40 @@ def search(context, texts, output):
     if SIGNER.search(query) and len(texts) == 1 and texts[0].document.pdf:
         document = texts[0].document
         signatures = find_signatures([document.pdf])
-        if len(signatures) == 1:
+        if len(signatures) == 1 and explicit:
+            passages = [excerpt_source(document, signatures[0][1])]
+        elif len(signatures) == 1:
             name, excerpt = signatures[0]
             output.add("confirmed", "Подпись найдена в OCR", name, [excerpt_source(document, excerpt)])
             output.summary = "В распознанном тексте найдена подпись."
             return output
-    if not passages:
+    if not passages and not explicit:
         output.ai = AIUse(operation=output.operation, state="not_requested", reason="В локальном поиске нет выдержек.")
         output.summary = "По вопросу в доступном тексте подтверждающий фрагмент не найден."
         output.add("not_found", output.summary)
         return output
-    citations, _, _ = model_excerpts(
+    citations, reply, permitted = model_excerpts(
         context, texts, passages, output,
-        'Answer the question with exact quotes from the supplied data. Return only {"citations":'
-        '[{"fragment_id":"...","quote":"..."}]}. Use an empty list when no fragment answers the question. '
+        'Use the supplied data to answer in Russian. Return only {"summary":"...", "citations":'
+        '[{"fragment_id":"...","quote":"..."}], "needs_web":false}. Write no summary if no quote supports it. '
+        'Compare documents only when there is explicit evidence on both sides. Cite the exact text of every basis. '
+        'Mark uncertainty and do not infer which act is legally applicable. Set needs_web to true only '
+        'if the answer requires an external fact such as the official current version of an act. '
         'Do not present Excel formulas or saved calculation results as independently verified facts.',
+        SearchAnswer,
     )
+    if reply:
+        output.needs_web = reply.needs_web
+        if reply.needs_web and not (context.permissions.allow_web and context.public_query and not context.mentioned_ids):
+            output.limit("model_public_source_needed", "Для полного ответа нужна проверка открытых источников. Укажите отдельный публичный запрос.")
     if citations:
+        cited_sources = [source for source, _ in citations]
+        enough_documents = (len({source.document_id for source in permitted.values()}) == 1
+                            or len({source.document_id for source in cited_sources}) > 1)
+        if reply.summary.strip() and enough_documents:
+            output.summary = "Ответ по согласованным выдержкам."
+            output.add("potential", "Вывод DeepSeek по выдержкам", reply.summary.strip(), cited_sources, code="ai_search")
+            return output
         output.summary = "Найдены цитаты, предложенные моделью в качестве ответа."
         for source, quote in citations:
             output.add("confirmed", "Цитата подтверждена источником", quote, [source])
