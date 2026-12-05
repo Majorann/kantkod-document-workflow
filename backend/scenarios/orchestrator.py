@@ -99,7 +99,7 @@ def run(
                 if operation.id == "full_ai":
                     run_full(context, operation, eligible, output, cancel, continue_run)
                 elif operation.id == "package":
-                    package(eligible, output)
+                    package(eligible, output, context)
                 elif operation.id == "change_impact":
                     change_impact(eligible, output, cancel)
                 elif operation.id == "spelling":

@@ -25,6 +25,7 @@ from backend.core.library import get_library
 from backend.scenarios.office import P, R, S, W
 
 API = "/api/v1/scenarios"
+REVISION_HEADER = "Приказ Управления делопроизводства от 5 марта 2025 г. № 11"
 SYNTHETIC_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZsAAAAASUVORK5CYII="
 )
@@ -736,8 +737,8 @@ class ScenarioApiTest(unittest.TestCase):
 
     def impact_inputs(self, instruction, *, pages=1, old=None, new=None):
         duty = "Отдел готовит ответ на первичное обращение в течение {} календарных дней со дня регистрации обращения."
-        self.pdf("v-second", [[old or f"3. {duty.format(30)}"]])
-        self.pdf("v-first", [[new or f"9. {duty.format(15)}"]])
+        self.pdf("v-second", [[REVISION_HEADER, old or f"3. {duty.format(30)}"]])
+        self.pdf("v-first", [[REVISION_HEADER, new or f"9. {duty.format(15)}"]])
         self.pdf("guide", [instruction], total_pages=pages)
         return {
             "scenario_id": "change_impact",
@@ -764,7 +765,8 @@ class ScenarioApiTest(unittest.TestCase):
         for source in result["sources"]:
             self.assertIn(source["original_url"], result["markdown"])
             self.assertTrue(source["original_url"].endswith("#page=1"))
-            self.assertIn(f"{source['document_id']}-1-1", source["location"]["fragment_ids"])
+            line = 1 if source["document_id"] == "guide" else 2
+            self.assertIn(f"{source['document_id']}-1-{line}", source["location"]["fragment_ids"])
             url = source["original_url"].split("#")[0]
             self.assertEqual(self.client.get(url).content, originals[source["document_id"]])
         self.assertEqual(result["sources"][2]["quote"], rule)
@@ -782,6 +784,29 @@ class ScenarioApiTest(unittest.TestCase):
         self.assertIn("п. 8", finding["detail"])
         self.assertEqual(result["sources"][2]["location"]["fragment_ids"], ["guide-1-2", "guide-1-3"])
         self.assertNotIn("повторное", result["markdown"])
+
+    def test_change_impact_requires_same_document_identity(self):
+        duty = "7. Отдел готовит ответ на первичное обращение в течение {} календарных дней со дня регистрации."
+        before = self.upload("До.docx", word_paragraphs(REVISION_HEADER, duty.format(30)))
+        guide = self.upload("Инструкция.docx", word_paragraphs(duty.format(30)))
+        for heading, expected in (
+            (REVISION_HEADER.replace("№ 11", "№ 89"), "Реквизиты старой и новой редакций различаются"),
+            (REVISION_HEADER.replace("делопроизводства", "обращений"), "Реквизиты старой и новой редакций различаются"),
+            (REVISION_HEADER.replace("5 марта", "6 марта"), "Реквизиты старой и новой редакций различаются"),
+            ("Проект приказа", "Не прочитаны однозначные реквизиты"),
+        ):
+            with self.subTest(heading=heading):
+                after = self.upload("После.docx", word_paragraphs(heading, duty.format(15)))
+                result = self.result(
+                    scenario_id="change_impact", document_ids=[before["id"], after["id"], guide["id"]],
+                    change_impact={"old_revision_id": before["id"], "new_revision_id": after["id"], "instruction_id": guide["id"]},
+                )
+                finding, = result["findings"]
+                self.assertEqual((finding["code"], finding["status"]), ("change_impact_needs_review", "needs_review"))
+                self.assertIn(expected, finding["detail"])
+                self.assertEqual([source["document_id"] for source in result["sources"]], [before["id"], after["id"]])
+                self.assertEqual(result["sources"][0]["quote"], REVISION_HEADER)
+                self.assertFalse(result["coverage"][0]["deadline_comparisons"])
 
     def test_change_impact_incomplete_instruction_ocr_requires_review(self):
         result = self.result(**self.impact_inputs([
@@ -816,10 +841,24 @@ class ScenarioApiTest(unittest.TestCase):
 
     def test_change_impact_does_not_infer_change_from_renumbering(self):
         rule = "Отдел готовит ответ на первичное обращение в течение 30 календарных дней со дня регистрации обращения."
-        result = self.result(**self.impact_inputs(["1. Текст инструкции."], new=f"10. {rule}"))
+        result = self.result(**self.impact_inputs([f"1. {rule}"], new=f"10. {rule}"))
         finding, = result["findings"]
         self.assertEqual(finding["code"], "change_impact_unchanged")
-        self.assertEqual([source["document_id"] for source in result["sources"]], ["v-second", "v-first"])
+        self.assertEqual([source["document_id"] for source in result["sources"]], ["v-second", "v-first", "guide"])
+
+    def test_change_impact_checks_instruction_when_revisions_have_the_same_deadline(self):
+        rule = "Отдел готовит ответ на первичное обращение в течение {} календарных дней со дня регистрации обращения."
+        for clauses, reason, sources in (
+            ([f"2. {rule.format(10)}"], "Проверьте роли файлов", ["v-second", "v-first", "guide"]),
+            (["1. Текст инструкции."], "Не найден пункт", ["v-second", "v-first"]),
+        ):
+            with self.subTest(reason=reason):
+                self.entries.clear()
+                result = self.result(**self.impact_inputs(clauses, old=f"1. {rule.format(15)}", new=f"7. {rule.format(15)}"))
+                finding, = result["findings"]
+                self.assertEqual(finding["code"], "change_impact_needs_review")
+                self.assertIn(reason, finding["detail"])
+                self.assertEqual([source["document_id"] for source in result["sources"]], sources)
 
     def test_change_impact_accepts_word_instruction_and_cites_original(self):
         impact = next(scenario for scenario in self.json("GET", "/catalog")["builtins"] if scenario["id"] == "change_impact")
@@ -846,8 +885,9 @@ class ScenarioApiTest(unittest.TestCase):
 
     def test_change_impact_accepts_word_revisions_and_rejects_ambiguous_or_incomplete_word(self):
         duty = "Отдел готовит ответ на первичное обращение в течение {} календарных дней со дня регистрации обращения."
-        before = self.upload("До.docx", word_paragraphs(duty.format(30)))
-        after = self.upload("После.docx", word_paragraphs("2. " + duty.format(15)))
+        before = self.upload("До.docx", word_paragraphs(REVISION_HEADER, duty.format(30)))
+        after = self.upload("После.docx", word_paragraphs("Управления делопроизводства", "ПРИКАЗ", "от 5 марта 2025 г. № 11",
+                                                         "2. " + duty.format(15)))
         valid = word_paragraphs("Заголовок", "7. " + duty.format(15))
         ambiguous = word_paragraphs(duty.format(15), duty.format(30))
         incomplete = word_paragraphs(duty.format(15), extra='<w:p><w:r><w:drawing/></w:r></w:p>')
@@ -881,6 +921,30 @@ class ScenarioApiTest(unittest.TestCase):
         payload["document_ids"].append(other["id"])
         self.json("POST", "/runs", 422, json={**payload, "change_impact": {**roles, "instruction_id": other["id"]}})
 
+    def test_spelling_checks_saved_ocr_and_cites_the_fragment(self):
+        self.pdf("scan", [["Пустая страница для проверки."], ["Отдел направляет отчёт на соглосование."]], total_pages=3)
+        result = self.result(scenario_id="spelling", document_ids=["scan"])
+        operation, = result["operations"]
+        self.assertEqual(operation["state"], "partial")
+        self.assertIn("Проверено 2 из 3 стр.", operation["summary"])
+        coverage, = result["coverage"][0]["documents"]
+        self.assertEqual(coverage["fully_processed_pages"], 0)
+        self.assertEqual(coverage["partially_processed_pages"], 2)
+        self.assertEqual([page["page"] for page in coverage["skipped_pages"]], [3])
+        finding, = result["findings"]
+        self.assertEqual((finding["status"], finding["original_word"], finding["suggestion"]),
+                         ("needs_review", "соглосование", "согласование"))
+        source, = result["sources"]
+        self.assertEqual(finding["source_ids"], [source["id"]])
+        self.assertEqual(source["origin"], "ocr")
+        self.assertEqual(source["location"]["fragment_ids"], ["scan-2-1"])
+        self.assertTrue(source["original_url"].endswith("#page=2"))
+
+        self.pdf("empty", [[]])
+        empty = self.result(scenario_id="spelling", document_ids=["empty"])
+        self.assertEqual(empty["operations"][0]["state"], "unavailable")
+        self.assertIn("Проверено 0 из 1 стр.", empty["operations"][0]["summary"])
+
     def test_package_relationships_and_spelling_coverage(self):
         example = test_package_report.PackageReportAmendmentsTest()
         self.pdf("act703", [example.amendment()])
@@ -899,10 +963,8 @@ class ScenarioApiTest(unittest.TestCase):
                             for row in damaged["findings"]))
         self.assertFalse(any(action["type"] == "attach_missing" for action in damaged["actions"]))
         spelling = self.result(scenario_id="spelling", document_ids=["act703"])
-        self.assertEqual(spelling["coverage"][0]["documents"][0]["skipped_pages"][0]["page"], 1)
-        self.assertEqual(spelling["operations"][0]["state"], "unavailable")
-        self.assertIn("Проверено 0 из 1 стр.", spelling["operations"][0]["summary"])
-        self.assertFalse(any(row["original_word"] for row in spelling["findings"]))
+        self.assertEqual(spelling["operations"][0]["state"], "partial")
+        self.assertIn("Проверено 1 из 1 стр.", spelling["operations"][0]["summary"])
         self.assertEqual(self.client.get("/api/v1/library/act703/pdf").status_code, 200)
         legacy = self.client.post("/api/v1/package-report", json={"document_ids": ["act703", "act432"]})
         self.assertEqual(legacy.status_code, 200)
@@ -911,6 +973,39 @@ class ScenarioApiTest(unittest.TestCase):
         self.assertEqual(added["format"], "pdf")
         self.assertEqual(self.client.get(added["original_url"]).content, original)
         self.assertEqual(self.client.get(f"/api/v1/library/{added['id']}/pdf").content, original)
+
+    def test_package_model_uses_only_approved_candidate_pair_and_keeps_review(self):
+        self.pdf("appendix", [
+            ["ПОСТАНОВЛЕНИЕ", "от C4 октября 2021 г. N2 655"],
+            ["Утвердить порядок согласно приложению № 2."],
+            ["ПРИЛОЖЕНИЕ № 2", "к постановлению Правительства", "от 04 октября 2021 г. № 655"],
+        ])
+        args = {"scenario_id": "package", "document_ids": ["appendix"]}
+        local = self.result(**args)
+        candidate = next(row for row in local["findings"] if row["status"] == "needs_review"
+                         and len(row["source_ids"]) == 2)
+        ids = candidate["source_ids"]
+        env = {"DEEPSEEK_MODE": "live", "DEEPSEEK_API_KEY": "synthetic-test",
+               "DEEPSEEK_DATA_TRANSFER_APPROVED": "true"}
+
+        def response(fragments, **kwargs):
+            self.assertEqual(len(fragments), 2)
+            self.assertEqual({fragment.page for fragment in fragments}, {2, 3})
+            return deepseek.ModelResponse(mock=False, data={"suggestions": [{
+                "left_id": fragments[0].fragment_id, "right_id": fragments[1].fragment_id,
+                "kind": "related", "reason": "Номера совпадают; проверьте раздел.",
+            }]})
+
+        with patch.dict(os.environ, env), patch("backend.checks.package_semantic.deepseek.request_json", side_effect=response) as model:
+            rejected = self.result(**args, permissions={"allow_model": True, "excerpt_ids": [ids[0], "0" * 64]})
+            self.assertEqual(rejected["ai"][0]["state"], "declined")
+            model.assert_not_called()
+            result = self.result(**args, permissions={"allow_model": True, "excerpt_ids": ids})
+            model.assert_called_once()
+        self.assertEqual(result["ai"][0]["state"], "completed")
+        row = next(row for row in result["findings"] if "Комментарий DeepSeek" in row["detail"])
+        self.assertEqual(row["status"], "needs_review")
+        self.assertEqual(set(row["source_ids"]), set(ids))
 
     def full_permissions(self, card):
         return {"allow_model": True, "full_text": {
@@ -1013,6 +1108,53 @@ class ScenarioApiTest(unittest.TestCase):
         self.assertTrue(any(row["code"] == "block_rows_unverified" for row in result["findings"]))
         finding, = [row for row in result["findings"] if row["status"] == "potential"]
         self.assertEqual(len(finding["source_ids"]), 2)
+
+    def test_full_review_keeps_verifiable_rows_in_mixed_cross_response(self):
+        lines = [f"Строка справки {index}." for index in range(40)]
+        self.pdf("synthetic-conflict", [
+            ["Срок ответа — 15 рабочих дней.", *lines[:20]],
+            [*lines[20:], "Срок ответа — 45 рабочих дней."],
+        ])
+        card = self.json("GET", "/documents/synthetic-conflict")
+        include_valid = True
+
+        def provider(data, instructions, max_tokens, *, thinking):
+            fragments = data["fragments"]
+            if fragments[0]["fragment_id"].startswith("fact-"):
+                citations = [{"fragment_id": row["fragment_id"], "quote": json.loads(row["text"])["quote"]}
+                             for row in fragments]
+                valid = {"category": "dates_deadlines", "description": "Сроки различаются.", "citations": citations}
+                invalid_quote = {**citations[1], "quote": "Срок ответа — 99 рабочих дней."}
+                findings = [
+                    {"category": "dates_deadlines"},
+                    {**valid, "citations": [citations[0], invalid_quote]},
+                ]
+                if include_valid:
+                    findings.insert(1, valid)
+                return deepseek.ModelResponse(mock=False, data={"findings": findings})
+            evidence = next(row for row in fragments if "рабочих дней." in row["text"])
+            return deepseek.ModelResponse(mock=False, data={"findings": [], "facts": [{
+                "kind": "deadline", "key": "Срок ответа",
+                "citation": {"fragment_id": evidence["fragment_id"], "quote": evidence["text"]},
+            }]})
+
+        env = {"DEEPSEEK_MODE": "live", "DEEPSEEK_DATA_TRANSFER_APPROVED": "true", "DEEPSEEK_API_KEY": "synthetic"}
+        request = dict(scenario_id="full_ai", document_ids=[card["id"]], permissions=self.full_permissions(card))
+        with patch.dict(os.environ, env), patch("backend.deepseek._request", side_effect=provider):
+            mixed = self.result(**request)
+            include_valid = False
+            invalid = self.result(**request)
+
+        self.assertEqual(mixed["coverage"][0]["cross_check"], "partial")
+        self.assertEqual(mixed["ai"][0]["state"], "partial")
+        self.assertEqual(mixed["operations"][0]["state"], "partial")
+        self.assertTrue(any(row["code"] == "cross_rows_unverified" and row["status"] == "needs_review"
+                            for row in mixed["findings"]))
+        finding, = [row for row in mixed["findings"] if row["status"] == "potential"]
+        quotes = [source["quote"] for source in mixed["sources"] if source["id"] in finding["source_ids"]]
+        self.assertCountEqual(quotes, ["Срок ответа — 15 рабочих дней.", "Срок ответа — 45 рабочих дней."])
+        self.assertEqual(invalid["coverage"][0]["cross_check"], "failed")
+        self.assertFalse(any(row["status"] == "potential" for row in invalid["findings"]))
 
     def test_cancellation_keeps_completed_block(self):
         self.pdf("long", [[f"Положение {n}." for n in range(90)]])

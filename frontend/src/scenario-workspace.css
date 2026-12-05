@@ -150,18 +150,6 @@ button.scenario-impact-submit:disabled { opacity: .42; cursor: default; }
   color: #fff; background: #176056; border: 0; border-radius: .35rem; padding: .3rem .6rem; cursor: pointer; font-size: .84rem;
 }
 
-.scenario-web-action {
-  margin: .25rem .75rem .5rem;
-  padding: .3rem .6rem;
-  border: 1px solid var(--dialog-line);
-  border-radius: .4rem;
-  color: inherit;
-  background: transparent;
-  font: inherit;
-  font-size: .85rem;
-  cursor: pointer;
-}
-
 .scenario-consultation-answer a {
   overflow-wrap: anywhere;
 }

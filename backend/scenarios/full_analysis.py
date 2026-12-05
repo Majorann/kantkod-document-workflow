@@ -36,7 +36,7 @@ class BlockReview(StrictModel):
 
 
 class CrossReview(StrictModel):
-    findings: list[Observation] = Field(max_length=32)
+    findings: list[object] = Field(max_length=32)
 
 
 @dataclass(frozen=True)
@@ -80,20 +80,24 @@ def blocks(units):
         yield group
 
 
-def checked_observations(observations, source_map, categories, origins=None):
+def checked_observations(candidates, source_map, categories, origins=None):
     results = []
-    for finding in observations:
+    for candidate in candidates:
+        try:
+            finding = Observation.model_validate(candidate)
+            verified = verify_citations(finding.citations, source_map)
+        except ValueError:
+            continue
         if finding.category not in categories:
-            raise ValueError("Unexpected review category")
-        verified = verify_citations(finding.citations, source_map)
+            continue
         if finding.category in PAIRED_CATEGORIES and len({(source.id, quote) for source, quote in verified}) < 2:
-            raise ValueError("Comparison needs two separate quotes")
+            continue
         if origins is not None:
-            allowed_ids = [citation.fragment_id for citation in finding.citations]
-            if len({origins[key].block for key in allowed_ids}) < 2 or len({source.id for source, _ in verified}) < 2:
-                raise ValueError("Cross-check observations must cite multiple blocks")
+            blocks = {origins[citation.fragment_id].block for citation in finding.citations}
+            if len(blocks) < 2 or len({source.id for source, _ in verified}) < 2:
+                continue
             if any(citation.quote not in origins[citation.fragment_id].quote for citation in finding.citations):
-                raise ValueError("Cross-check quote is outside the extracted fact")
+                continue
         results.append((finding, verified))
     return results
 
@@ -141,14 +145,8 @@ def document_review(block, categories, instruction):
     if response.mock:
         raise ValueError("Mock response")
     review = BlockReview.model_validate(response.data)
-    observations = []
+    observations = checked_observations(review.findings, source_map, categories)
     facts = []
-    for candidate in review.findings:
-        try:
-            observation = Observation.model_validate(candidate)
-            observations.extend(checked_observations([observation], source_map, categories))
-        except ValueError:
-            continue
     for candidate in review.facts:
         try:
             fact = Fact.model_validate(candidate)
@@ -198,7 +196,7 @@ def cross_review(group, categories, instruction):
     response = deepseek.request_full_json(
         payload, full_text_approved=True, instruction=instruction,
         instructions=(
-            "Compare facts extracted from different consecutive document blocks. Check deadlines, obligations, terms "
+            "Compare facts extracted from different blocks of the same document. Check deadlines, obligations, terms "
             "and internal references. Allowed finding categories: " + ", ".join(categories)
             + '. Return {"findings":[{"category":"...", "description":"Russian plain text", '
             '"citations":[{"fragment_id":"fact-N", "quote":"exact substring of the quote field"}]}]}. '
@@ -208,7 +206,11 @@ def cross_review(group, categories, instruction):
     if response.mock:
         raise ValueError("Mock response")
     review = CrossReview.model_validate(response.data)
-    return checked_observations(review.findings, {key: fact.source for key, fact in origins.items()}, categories, origins)
+    observations = checked_observations(review.findings, {key: fact.source for key, fact in origins.items()}, categories, origins)
+    rejected = len(review.findings) - len(observations)
+    if rejected and not observations:
+        raise ValueError("No verifiable cross-check observations")
+    return observations, rejected
 
 
 def finish_coverage(coverage, document_text: Text, units, processed):
@@ -270,6 +272,7 @@ def run_full(context, operation, documents: list[Selected], output, cancel: Even
     seen = set()
     found_facts = {}
     rejected_blocks = 0
+    rejected_cross_groups = 0
     instruction = "\n".join(filter(None, (context.query, context.scenario.instruction)))
     aborted = False
 
@@ -321,12 +324,13 @@ def run_full(context, operation, documents: list[Selected], output, cancel: Even
         if not reason:
             output.ai.requests_attempted += 1
             try:
-                observations = cross_review(group, categories, instruction)
+                observations, rejected = cross_review(group, categories, instruction)
             except MODEL_ERRORS:
                 reason = "Межблочная сверка не получила пригодного ответа с точными цитатами."
             else:
                 output.ai.requests_succeeded += 1
                 output.coverage.cross_groups_processed += 1
+                rejected_cross_groups += bool(rejected)
                 remember(output, document, observations, seen)
         if reason:
             output.coverage.skipped_blocks.append(SkippedBlock(
@@ -344,7 +348,8 @@ def run_full(context, operation, documents: list[Selected], output, cancel: Even
             output.limit("no_cross_facts", "Не получены сопоставимые факты из нескольких блоков.")
         elif output.coverage.cross_groups_processed == 0:
             output.coverage.cross_check = "failed"
-        elif output.coverage.cross_groups_processed < len(cross) or output.coverage.blocks_processed < len(work):
+        elif (output.coverage.cross_groups_processed < len(cross) or output.coverage.blocks_processed < len(work)
+              or rejected_cross_groups):
             output.coverage.cross_check = "partial"
         else:
             output.coverage.cross_check = "completed"
@@ -357,7 +362,7 @@ def run_full(context, operation, documents: list[Selected], output, cancel: Even
         output.state = "partial" if processed else "unavailable"
         output.ai.state = "partial" if processed else "declined"
         output.error("document_changed", "Документ изменился. Оставшиеся фрагменты не переданы.")
-    elif output.coverage.skipped_blocks or row.state != "processed" or rejected_blocks:
+    elif output.coverage.skipped_blocks or row.state != "processed" or rejected_blocks or rejected_cross_groups:
         output.state = "partial" if processed else "unavailable"
         output.ai.state = "partial" if processed else "failed"
     else:
@@ -369,6 +374,11 @@ def run_full(context, operation, documents: list[Selected], output, cancel: Even
         output.add("needs_review", "Часть ответа DeepSeek требует сверки",
                    f"В блоках: {rejected_blocks}. Отклонены строки без подходящей категории или точных цитат. "
                    "Проверяемые факты использованы для межблочной сверки.", code="block_rows_unverified")
+    if rejected_cross_groups:
+        output.add("needs_review", "Часть межблочных замечаний требует сверки",
+                   f"Групп с отклонёнными строками: {rejected_cross_groups}. "
+                   "В ответе DeepSeek есть строки с неверной структурой, неподходящей категорией "
+                   "или без точных цитат из разных блоков.", code="cross_rows_unverified")
     output.summary = (f"ИИ-проверка: полностью обработано {row.fully_processed_pages} из {row.total_pages} страниц, "
                       f"частично {row.partially_processed_pages}. Потенциальных замечаний: "
                       f"{sum(item.status == 'potential' for item in output.findings)}.")

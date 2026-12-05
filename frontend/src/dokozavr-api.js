@@ -2,6 +2,7 @@ import { libraryUrl, readJson, sendJson } from "./http.js";
 
 const api = "/api/v1/scenarios";
 const finalStates = new Set(["completed", "failed", "cancelled"]);
+export const isFinalRun = ({ state }) => finalStates.has(state);
 
 export { searchLibrary } from "./http.js";
 
@@ -12,7 +13,11 @@ export const saveScenario = (draft) => sendJson(api + "/custom", "POST", draft);
 export const updateScenario = (id, draft) => sendJson(`${api}/custom/${encodeURIComponent(id)}`, "PUT", draft);
 export const loadRecognition = (signal) => readJson(libraryUrl + "/ocr", { signal });
 export const loadLibrary = () => readJson(libraryUrl);
+export const loadPdfCoverage = (id) => readJson(`${libraryUrl}/${encodeURIComponent(id)}/completeness`);
 export const getDocument = (id) => readJson(`${api}/documents/${encodeURIComponent(id)}`);
+export function attachmentUrl({ original_url, id }) {
+  return original_url || (id ? `${api}/documents/${encodeURIComponent(id)}/original` : "");
+}
 export const recognizeImageWithDeepSeek = ({ id, version }) => sendJson(
   `${api}/documents/${encodeURIComponent(id)}/image-ocr`, "POST", { version, approved: true },
 );
@@ -22,9 +27,9 @@ export const upload = (file) => readJson(`${api}/documents?filename=${encodeURIC
   body: file,
 });
 
-export async function freshDocuments(ids) {
+export async function freshDocuments(ids, signal) {
   if (!ids.length) return [];
-  return sendJson(`${api}/attachments`, "POST", { document_ids: ids });
+  return sendJson(`${api}/attachments`, "POST", { document_ids: ids }, signal);
 }
 
 export async function waitForRecognition(ids, onWait, signal) {
@@ -38,12 +43,15 @@ export async function waitForRecognition(ids, onWait, signal) {
   }
 }
 
+export const startScenario = (body) => sendJson(`${api}/runs`, "POST", body);
+export const getScenarioRun = (id) => readJson(`${api}/runs/${encodeURIComponent(id)}`);
+
 export async function runScenario(body, onProgress) {
-  let run = await sendJson(`${api}/runs`, "POST", body);
-  while (!finalStates.has(run.state)) {
+  let run = await startScenario(body);
+  while (!isFinalRun(run)) {
     onProgress(run.progress, run);
     await new Promise((resolve) => setTimeout(resolve, 1000));
-    run = await readJson(`${api}/runs/${encodeURIComponent(run.id)}`);
+    run = await getScenarioRun(run.id);
   }
   if (!run.result) {
     throw new Error("Сценарий не вернул результат. Нужна ручная сверка.");

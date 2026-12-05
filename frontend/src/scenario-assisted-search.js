@@ -1,5 +1,5 @@
 import { freshDocuments } from "./dokozavr-api.js";
-import { confirmAssistedSearch, publicSearchRequest } from "./scenario-web-search.js";
+import { confirmAssistedSearch } from "./scenario-web-search.js";
 
 function selectExcerpts(sources) {
   const byDocument = new Map();
@@ -41,7 +41,12 @@ export async function approveSearchModel(request, sources, initialText = "") {
     initialText: excerpts.length ? "" : initialText, question: request?.query, excerpts, allowPublic,
   });
   if (publicQuery === null) return null;
-  if (!excerpts.length) return publicSearchRequest(publicQuery, true);
+  if (!excerpts.length) return {
+    scenario_id: "consultation",
+    public_query: publicQuery,
+    document_ids: [],
+    permissions: { allow_model: true, allow_web: true },
+  };
   return {
     ...request,
     ...(publicQuery && { scenario_id: "consultation", public_query: publicQuery }),

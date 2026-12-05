@@ -4,6 +4,8 @@ import { createChatHistory } from "./dokozavr-history.js";
 import { createMessageView } from "./dokozavr-messages.js";
 import { createScenarioLibrary } from "./dokozavr-library.js";
 import { createComposer } from "./dokozavr-composer.js";
+import { createDocumentChecks } from "./dokozavr-checks.js";
+import { openDocumentDraft } from "./document-draft-entry.js";
 
 let { scenarios, startupIssue } = readScenarioPresets();
 const workflow = new Map();
@@ -159,8 +161,9 @@ const renderMessage = createMessageView({
   canUseModel: () => composer.canUseModel(),
   sendExcerpt: (sources, request) => composer.sendExcerpt(sources, request),
   attachSearchResult: (card, query) => composer.attachSearchResult(card, query),
+  openDocumentDraft,
 });
-const { addMessage, renderThread, toggleHistory, isChangingRoom, latestAssistantMessage, recentChatContext } = createChatHistory({
+const { addMessage, updateCheck, pendingChecks, readCheck, renderThread, toggleHistory, isChangingRoom, latestAssistantMessage, recentChatContext } = createChatHistory({
   uid, renderMessage, notice,
   isBusy: () => composer.isBusy(),
   reportStartupIssue: (message) => { startupIssue = message; },
@@ -174,6 +177,7 @@ const { addMessage, renderThread, toggleHistory, isChangingRoom, latestAssistant
     composer.focus();
   },
 });
+const { queueChecks, resumeChecks } = createDocumentChecks({ addMessage, updateCheck, pendingChecks, readCheck });
 const { renderLibrary, isDisconnected } = createScenarioLibrary({
   actions, closeSheet, commit, getScenarios: () => scenarios, getSelected: () => composer.selected(),
   clearSelection: () => composer.clearSelection(), getOrigin: () => origin, notice, openSheet,
@@ -184,7 +188,7 @@ const { renderLibrary, isDisconnected } = createScenarioLibrary({
 });
 const composer = createComposer({
   workflow, addMessage, latestAssistantMessage, recentChatContext, getScenarios: () => scenarios, setScenarios: (next) => { scenarios = next; },
-  isDisconnected, isChangingRoom, notice, renderRail, renderLibrary, renderThread,
+  isDisconnected, isChangingRoom, notice, renderRail, renderLibrary, renderThread, queueChecks,
 });
 
 renderRail();
@@ -198,3 +202,14 @@ try {
   }
 } catch {}
 composer.loadWorkflow();
+resumeChecks();
+
+$('create-document').onclick = () => composer.createDocument($('create-document'));
+function openDraftDeepLink() {
+  if (location.hash !== '#create-document') return;
+  history.replaceState(history.state, '', location.pathname + location.search);
+  if (!$('splash').inert) unlock();
+  openDocumentDraft([], $('create-document'));
+}
+window.addEventListener('hashchange', openDraftDeepLink);
+openDraftDeepLink();

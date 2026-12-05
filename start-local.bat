@@ -91,8 +91,31 @@ try {
     $listeners = @(Get-NetTCPConnection -State Listen -LocalPort 8000, 5173 -ErrorAction SilentlyContinue |
         Select-Object LocalPort, OwningProcess -Unique)
     if ($listeners.Count) {
-        $owners = $listeners | ForEach-Object { "порт $($_.LocalPort), PID $($_.OwningProcess)" }
-        throw "Порты заняты: $($owners -join '; '). Остановите прежний сервер и повторите запуск."
+        foreach ($listener in $listeners) {
+            $process = Get-CimInstance Win32_Process -Filter "ProcessId = $($listener.OwningProcess)"
+            $command = if ($process) { $process.CommandLine } else { '' }
+            $parent = if ($process) { Get-CimInstance Win32_Process -Filter "ProcessId = $($process.ParentProcessId)" } else { $null }
+            $parentCommand = if ($parent -and $parent.CommandLine) { $parent.CommandLine } else { '' }
+            $projectVenv = Join-Path $local 'venv\Scripts\python.exe'
+            $isProjectApi = $command -and $command -match '(?i)\buvicorn\s+backend\.main:app\b' -and (
+                $command.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                $parentCommand.IndexOf($projectVenv, [StringComparison]::OrdinalIgnoreCase) -ge 0)
+            $isProjectServer = ($listener.LocalPort -eq 8000 -and $isProjectApi) -or
+                ($listener.LocalPort -eq 5173 -and $command -and
+                    $command.IndexOf((Join-Path $frontend 'node_modules\vite\bin\vite.js'), [StringComparison]::OrdinalIgnoreCase) -ge 0)
+            if ($env:KANTKOD_LAUNCH_MODE -eq '--check' -or !$isProjectServer) {
+                throw "Порт $($listener.LocalPort) занят (PID $($listener.OwningProcess)). Остановите процесс и повторите запуск."
+            }
+            Write-Host "[INFO] Останавливаю прежний сервер на порту $($listener.LocalPort) (PID $($listener.OwningProcess))"
+            Stop-Process -Id $listener.OwningProcess -Force -ErrorAction Stop
+        }
+        $deadline = (Get-Date).AddSeconds(10)
+        do {
+            $remaining = @(Get-NetTCPConnection -State Listen -LocalPort 8000, 5173 -ErrorAction SilentlyContinue)
+            if (!$remaining.Count) { break }
+            Start-Sleep -Milliseconds 250
+        } while ((Get-Date) -lt $deadline)
+        if ($remaining.Count) { throw 'Не удалось освободить порты 8000 и 5173.' }
     }
     Write-Host '[OK] Порты 8000 и 5173 свободны'
     if ($env:KANTKOD_LAUNCH_MODE -eq '--check') {

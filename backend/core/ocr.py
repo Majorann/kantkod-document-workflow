@@ -23,6 +23,7 @@ OCR_SCRIPT = Path(__file__).with_name("windows_ocr.ps1")
 class RecognizedPage(BaseModel):
     number: int
     lines: list[str]
+    bounds: list[list[float]] = []
 
 
 class Fragment(BaseModel):
@@ -96,7 +97,9 @@ def pdf_page_count(path: Path, cancel: Optional[Event] = None) -> int:
     return int(match[1])
 
 
-def recognize_images(directory: str, numbers: list[int], cancel: Optional[Event]) -> list[RecognizedPage]:
+def recognize_images(
+    directory: str, numbers: list[int], cancel: Optional[Event], *, geometry: bool = False,
+) -> list[RecognizedPage]:
     powershell = shutil.which("powershell.exe")
     if not powershell:
         raise RuntimeError("Для локального распознавания нужен Windows PowerShell.")
@@ -105,7 +108,7 @@ def recognize_images(directory: str, numbers: list[int], cancel: Optional[Event]
     output = run_tool(
         [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
         "Windows OCR",
-        env={**os.environ, "KANTKOD_OCR_IMAGES": directory},
+        env={**os.environ, "KANTKOD_OCR_IMAGES": directory, "KANTKOD_OCR_GEOMETRY": str(int(geometry))},
         cancel=cancel,
     )
     recognized = TypeAdapter(list[RecognizedPage]).validate_json(output)

@@ -1,4 +1,5 @@
 import { $, button, el, icon, fileIcon, reduced } from "./dokozavr-dom.js";
+import { attachmentUrl } from "./dokozavr-api.js";
 
 const messagePrefix = 'dinocube.message.v1.';
 const activeKey = 'dinocube.active.v1';
@@ -44,8 +45,9 @@ export function createChatHistory({
   }
 
   function addMessage(text, role, title = '', color = '', extra = {}) {
-    const message = { text, role, title, color, ...extra, room, at: Date.now(), messageId: uid() };
-    const key = messagePrefix + uid();
+    const at = Math.max(Date.now(), latestThreadMessageAt + 1);
+    const message = { text, role, title, color, ...extra, room, at, messageId: uid() };
+    const key = messagePrefix + message.messageId;
     entries.set(key, message);
     try {
       localStorage.setItem(key, JSON.stringify(message));
@@ -53,17 +55,51 @@ export function createChatHistory({
     } catch {
       notice('Сообщение доступно только до закрытия страницы.');
     }
-    if (message.at >= latestThreadMessageAt) {
-      latestThreadMessageAt = message.at;
-      visibleMessageCount += 1;
-      $('welcome').classList.add('gone');
-      $('log').append(render(message));
-      scrollToLatest();
-    } else {
-      renderThread();
-    }
+    latestThreadMessageAt = message.at;
+    visibleMessageCount += 1;
+    $('welcome').classList.add('gone');
+    $('log').append(render(message));
+    scrollToLatest();
     if ($('history').classList.contains('open')) renderRooms();
     if ($('filesPanel').classList.contains('open')) renderFiles();
+    return key;
+  }
+
+  function updateCheck(key, changes) {
+    const previous = entries.get(key);
+    if (!previous?.pendingCheck) return;
+    const message = { ...previous, ...changes };
+    entries.set(key, message);
+    try {
+      localStorage.setItem(key, JSON.stringify(message));
+    } catch {
+      if (changes.pendingCheck === null || !previous.pendingCheck.runId && changes.pendingCheck) {
+        notice('Не удалось сохранить статус проверки в браузере.');
+      }
+    }
+    if (message.room === room) {
+      if (message.pendingCheck) {
+        const status = $('log').querySelector(`[data-message-id="${CSS.escape(message.messageId)}"] [role="status"]`);
+        if (status) status.textContent = message.text;
+      } else {
+        renderThread();
+      }
+    }
+    if (!message.pendingCheck && $('history').classList.contains('open')) renderRooms();
+  }
+
+  function pendingChecks() {
+    return [...entries].filter(([, message]) => message.pendingCheck).sort((a, b) => a[1].at - b[1].at);
+  }
+
+  function readCheck(key) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) ingest(key, raw);
+    } catch {
+      // The current tab can still use its copy.
+    }
+    return entries.get(key);
   }
   function scrollToLatest() {
     const log = $('log');
@@ -110,14 +146,14 @@ export function createChatHistory({
     const rooms = new Map();
     for (const message of [...entries.values()].sort((a, b) => a.at - b.at)) {
       const first = rooms.get(message.room);
-      rooms.set(message.room, { title: first?.title || message.text || message.attachments?.[0]?.title || 'Чат', at: message.at, scenario: first?.scenario || (message.role === 'user' ? message.title : ''), hasFiles: first?.hasFiles || !!message.attachments?.length });
+      rooms.set(message.room, { title: first?.title || message.text || message.attachments?.[0]?.title || 'Чат', at: message.at, scenario: first?.scenario || (message.role === 'user' ? message.title : ''), hasFiles: first?.hasFiles || !!message.attachments?.length, pending: (first?.pending || 0) + Number(!!message.pendingCheck) });
     }
     const ordered = [...rooms].sort((a, b) => b[1].at - a[1].at);
     $('rooms').replaceChildren(...ordered.map(([id, item]) => {
       const row = button(item.title.slice(0, 82), () => switchRoom(id));
       const meta = el('small', undefined, 'room-meta');
       if (item.hasFiles) { const mark = icon('clip'); mark.setAttribute('aria-label', 'Есть вложения'); mark.removeAttribute('aria-hidden'); meta.append(mark); }
-      meta.append(document.createTextNode([item.scenario, historyDate.format(new Date(item.at))].filter(Boolean).join(' · ')));
+      meta.append(document.createTextNode([item.scenario, item.pending && `В ожидании или работе: ${item.pending}`, historyDate.format(new Date(item.at))].filter(Boolean).join(' · ')));
       row.append(meta);
       row.setAttribute('aria-current', room === id);
       return row;
@@ -138,8 +174,13 @@ export function createChatHistory({
       const menu = el('details', undefined, 'files-menu');
       const summary = el('summary', '⋯'); summary.setAttribute('aria-label', 'Действия с файлом ' + file.title);
       const actions = el('div', undefined, 'files-actions');
-      const open = el('a', 'Открыть файл'); open.href = file.original_url || '/workspace.html#/library'; open.target = '_blank'; open.rel = 'noopener';
-      actions.append(open, button('Перейти к сообщению', () => { menu.open = false; goToMessage(message); }));
+      const url = attachmentUrl(file);
+      if (url) {
+        const open = el('a', 'Открыть файл');
+        open.href = url; open.target = '_blank'; open.rel = 'noopener';
+        actions.append(open);
+      }
+      actions.append(button('Перейти к сообщению', () => { menu.open = false; goToMessage(message); }));
       menu.append(summary, actions); row.append(jump, menu);
       function positionMenu() {
         const rect = summary.getBoundingClientRect();
@@ -240,7 +281,8 @@ export function createChatHistory({
   function latestAssistantMessage() {
     let latest;
     for (const message of entries.values()) {
-      if (message.room === room && message.role === 'assistant' && (!latest || message.at >= latest.at)) latest = message;
+      if (message.room === room && message.role === 'assistant' && !message.pendingCheck
+          && (!latest || message.at >= latest.at)) latest = message;
     }
     return latest;
   }
@@ -252,5 +294,5 @@ export function createChatHistory({
       .map(({ role, text }) => ({ role, content: text }));
   }
 
-  return { addMessage, renderThread, toggleHistory, isChangingRoom: () => clearingChat, latestAssistantMessage, recentChatContext };
+  return { addMessage, updateCheck, pendingChecks, readCheck, renderThread, toggleHistory, isChangingRoom: () => clearingChat, latestAssistantMessage, recentChatContext };
 }

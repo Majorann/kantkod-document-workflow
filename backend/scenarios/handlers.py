@@ -6,7 +6,8 @@ from itertools import groupby
 from pydantic import Field, StrictBool, ValidationError
 
 from .. import deepseek
-from ..checks.package_report import ACT_NUMBER, ACT_NUMBER_SIGN, AMENDED_ACT_LABEL, build_package_report, normalize_number
+from ..checks.package_report import ACT_NUMBER, ACT_NUMBER_SIGN, AMENDED_ACT_LABEL, ReportConsent, build_package_report, normalize_number, review_options
+from ..checks.package_semantic import add_semantic_stage
 from ..checks.package_spelling import check_package_spelling
 from ..core.document_search import DATE, NUMBER, SIGNER, find_signatures, keywords, ranked_windows
 from .catalog import TOPICS
@@ -32,10 +33,27 @@ HEADING_KIND = re.compile(r"^(?:постановление|приказ|расп
 HEADING_NUMBER = re.compile(rf"{ACT_NUMBER_SIGN}[ \t]*(?P<number>{ACT_NUMBER})", re.I)
 
 
-def package(documents, output: Output):
+def package(documents, output: Output, context=None):
     report = build_package_report([document.pdf for document in documents])
     by_id = {document.card.id: document for document in documents}
     to_source = lambda item: excerpt_source(by_id[item.document_id], item)
+    if context and context.permissions.allow_model:
+        approved = set(context.permissions.excerpt_ids)
+        all_pairs = [pair for link in report.links for pair in review_options([link], report.report_version)]
+        selected = next((pair for pair in all_pairs
+                         if {to_source(item.evidence).id for item in pair.excerpts} == approved), None)
+        if selected is None or len(approved) != 2 or any(not doc.unchanged() for doc in documents):
+            output.ai = AIUse(operation="package", state="declined", reason="Выберите обе выдержки одной связи из текущего отчёта.")
+            output.limit("excerpts_not_approved", "Выдержки не совпали с парой в текущих версиях PDF.")
+        else:
+            report.review_pairs = [selected]
+            consent = ReportConsent(report_version=report.report_version,
+                                    excerpt_ids=[item.excerpt_id for item in selected.excerpts])
+            add_semantic_stage(report, version=report.report_version, consent=consent)
+            succeeded = report.deepseek.state == "completed"
+            output.ai = AIUse(operation="package", state="completed" if succeeded else "unavailable",
+                              reason=report.deepseek.reason, requests_attempted=int(succeeded),
+                              requests_succeeded=int(succeeded))
     output.coverage.deadline_comparisons = report.deadline_comparisons
     full = all(file.state == "checked" for file in report.documents)
     for file in report.documents:
@@ -54,10 +72,7 @@ def package(documents, output: Output):
         detail = link.reason
         if status == "needs_review" and link.state == "mentioned":
             detail += " OCR комплекта неполный. Проверьте наличие по оригиналам."
-        has_number = re.search(rf"{ACT_NUMBER_SIGN}\s*\d", link.label, re.I)
-        unattached = status == "not_found" and (
-            link.reason.startswith("Добавьте ") or (has_number and not link.label.casefold().startswith("приложение"))
-        )
+        unattached = status == "not_found" and link.reason.startswith("Добавьте ")
         ids = output.add(status, link.label, detail, map(to_source, link.evidence),
                          code="package_document_not_attached" if unattached else None)
         if unattached:
@@ -88,15 +103,15 @@ def package(documents, output: Output):
 
 
 SPELL_REASONS = {
-    "ocr_only": "Доступен только OCR или невидимый текстовый слой.",
-    "scan": "Страница похожа на скан. Надёжный исходный текст не подтверждён.",
+    "ocr_only": "На странице нет подходящих слов в исходном слое или в сохранённом OCR.",
+    "scan": "Для страницы скана нужен сохранённый OCR.",
     "no_text": "В исходном слое нет слов, подходящих для словарной проверки.",
     "unreadable": "Исходный слой не удалось надёжно прочитать.",
 }
 
 
 def spelling(documents, output: Output):
-    report = check_package_spelling([document.pdf for document in documents])
+    report = check_package_spelling([document.pdf for document in documents], include_ocr=True)
     by_id = {document.card.id: document for document in documents}
     for file in report.documents:
         document = by_id[file.document_id]
@@ -109,28 +124,33 @@ def spelling(documents, output: Output):
             partially_processed_pages=len(file.partial_pages), skipped_pages=skipped,
         ))
         for finding in file.findings:
+            fragment = finding.ocr_fragment_id
             source = make_source(document, PdfLocation(
-                page=finding.page, fragment_ids=[f"native-spelling-{finding.page}-{finding.source_line or 0}"],
-            ), finding.source_quote or finding.quote, "native_text")
+                page=finding.page, fragment_ids=[fragment or f"native-spelling-{finding.page}-{finding.source_line}"],
+            ), finding.source_quote or finding.quote, "ocr" if fragment else "native_text")
+            detail = f"{finding.original} → {finding.suggestion}"
             output.add(
-                "potential", "Возможная опечатка", f"{finding.original} → {finding.suggestion}", [source],
+                "needs_review" if fragment else "potential",
+                "Возможная опечатка в OCR" if fragment else "Возможная опечатка",
+                detail, [source],
                 original_word=finding.original, suggestion=finding.suggestion,
             )
     checked = sum(file.checked_pages for file in report.documents)
     totals = [file.total_pages for file in report.documents]
     pages = f"{checked} из {sum(totals)}" if totals and all(total is not None for total in totals) else str(checked)
+    from_ocr = sum(len(file.ocr_pages) for file in report.documents)
     coverage = f"Проверено {pages} стр."
-    skipped_states = {page.state for file in report.documents for page in file.skipped_pages}
+    if from_ocr:
+        coverage += f" По распознанному тексту (OCR): {from_ocr} стр."
     if report.state == "unavailable":
-        reason = "Доступен только OCR или ненадёжный текстовый слой." if skipped_states and skipped_states <= {
-            "ocr_only", "scan",
-        } and not any(file.error for file in report.documents) else (
-            report.error or "Нет страниц с надёжным исходным текстом."
-        )
+        reason = report.error or "Нет подходящего исходного или распознанного текста. Для проверки сканов запустите OCR."
         return output.unavailable("spelling_unavailable", f"{coverage} {reason}")
     if report.state == "partial" or any(file.partial_pages for file in report.documents):
         output.state = "partial"
+    if report.state == "partial" or any(set(file.partial_pages) - set(file.ocr_pages) for file in report.documents):
         output.limit("spelling_coverage", "Проверьте пропущенные страницы и участки с ненадёжным текстовым слоем.")
+    if from_ocr:
+        output.limit("spelling_ocr", "Сверьте замечания по распознанному тексту с оригиналом PDF. Словарь также реагирует на ошибки OCR.")
     count = len(output.findings)
     output.summary = f"{coverage} Возможные опечатки: {count}." if count else (
         f"{coverage} На проверенных страницах словарных замечаний нет."

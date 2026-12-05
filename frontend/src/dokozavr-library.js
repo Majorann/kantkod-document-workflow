@@ -1,6 +1,6 @@
 import { $, el, button, icon, reduced } from "./dokozavr-dom.js";
 import { copyOf, defaults, download, hex, stamp, validate } from "./dokozavr-presets.js";
-import { saveScenario, updateScenario } from "./dokozavr-api.js";
+import { loadCatalog, saveScenario, updateScenario } from "./dokozavr-api.js";
 
 export function createScenarioLibrary({
   actions, closeSheet, commit, getScenarios, getSelected, clearSelection, getOrigin, notice,
@@ -111,12 +111,12 @@ export function createScenarioLibrary({
   // Описание фиксированной реализации операций; это не редактируемый промпт модели.
   const operationRules = {
     consultation: 'Ищет ответ в прикреплённых документах. Поиск по открытым интернет-источникам доступен по отдельному разрешению; ответ сопровождается источниками.',
-    search: 'Ищет по прикреплённым файлам или локальной библиотеке. Кнопка «Искать в интернете» запускает отдельный поиск после подтверждения публичного запроса.',
+    search: 'Ищет по прикреплённым файлам или локальной библиотеке. После подтверждения публичного запроса DeepSeek сам решает, нужны ли открытые источники.',
     summary: 'Отбирает фрагменты по выбранным темам и запросу, формирует сводку с источниками. При разрешённом использовании модели проверяет цитаты по исходным фрагментам; покрытие ограничено отобранным текстом.',
     package: 'Локально проверяет связи и реквизиты документов, приложения и расхождения сроков. При недостаточных или неоднозначных основаниях выводит причину для ручной сверки.',
     change_impact: 'Сопоставляет срок в прежней и новой редакциях со сроком в инструкции. При неоднозначном выборе положения или недостаточных основаниях предлагает ручную сверку.',
-    spelling: 'Локально проверяет исходный текстовый слой PDF по словарю и показывает найденные слова с указанием страниц.',
-    full_ai: 'Проверяет доступный текст одного PDF по выбранным категориям внутри блоков и между блоками. Для передачи текста модели требуется отдельное подтверждение; результат содержит сведения о покрытии и источниках.',
+    spelling: 'Локально проверяет текст PDF по словарю. Для сканов использует сохранённый OCR и предлагает сверить замечания с оригиналом.',
+    full_ai: 'Проверяет доступный текст PDF по выбранным категориям внутри блоков и между блоками. Для передачи текста модели требуется подтверждение версии файла. Для каждого PDF выводятся отдельный результат, охват и источники.',
   };
   function rulesText(operations) {
     return 'Краткое описание реализации; внутренние инструкции модели и программные проверки могут содержать дополнительные детали.\n\n' + operations.map(({id}) => operationRules[id] || 'Описание встроенных правил этой операции недоступно.').join('\n\n');
@@ -267,6 +267,29 @@ export function createScenarioLibrary({
   }
   $('libraryButton').onclick = openLibrary;
   $('libraryClose').onclick = closeLibrary;
+  $('new-scenario').onclick = async () => {
+    const sheet = $('sheet');
+    openSheet('Создать сценарий', $('new-scenario'));
+    const host = el('div', 'Загружаю операции…');
+    $('sheetBody').append(host);
+    try {
+      const [{ mountNewScenarioSheet }, catalog] = await Promise.all([import('./new-scenario-sheet.jsx'), loadCatalog()]);
+      mountNewScenarioSheet(host, sheet, {
+        catalog,
+        names: getScenarios().filter(({ id }) => workflow.has(id)).map(({ name }) => name),
+        onCancel: closeSheet,
+        async onSaved(record) {
+          $('libraryQuery').value = '';
+          await loadWorkflow();
+          closeSheet();
+          $('libraryNotice').textContent = 'Сценарий «' + record.title + '» сохранён.';
+        },
+      });
+    } catch (failure) {
+      host.textContent = failure.message;
+      host.setAttribute('role', 'alert');
+    }
+  };
   library.oncancel = e => { e.preventDefault(); closeLibrary(); };
   $('libraryQuery').oninput = renderLibrary;
   window.addEventListener('storage', e => {

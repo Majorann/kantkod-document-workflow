@@ -2,7 +2,7 @@ import { freshDocuments, getDocument, runScenario, searchLibrary, sendChat, wait
 import { impactRoles, tasksPrompt } from "./scenario-fields.js";
 import { approveTransfer } from "./dokozavr-transfer.js";
 import { approveSearchModel, librarySourcesRequest, searchModelIssue } from "./scenario-assisted-search.js";
-import { confirmPublicSearch, publicSearchRequest } from "./scenario-web-search.js";
+import { progressLabel } from "./dokozavr-checks.js";
 
 const instructionRole = impactRoles[2][0];
 const shortDeadlineQuestion = /^(?:а\s+)?(?:для\s+)?(первичного|повторного)(?:\s+обращения)?[?!.]*$/iu;
@@ -23,7 +23,7 @@ function deadlineFollowUp(text, previous, scope) {
 export function createRequests({
   addMessage, latestAssistantMessage, recentChatContext, accepts, canUseModel, currentId, currentScenario, documentLabel, editorInput,
   hidePicker, inputIssue, isUnavailable, notice, readComposer, refreshRecognition,
-  replaceDocuments, clearAttachments, roleFiles, scope, setBusy, setPhase, setOcrWaiting, showOcr, workflow,
+  replaceDocuments, clearAttachments, roleFiles, scope, setBusy, setPhase, setOcrWaiting, showOcr, workflow, queueChecks,
 }) {
   let recognitionWait;
   let submittedDocumentNames = {};
@@ -43,12 +43,7 @@ export function createRequests({
   }
 
   function noteProgress(progress, prefix = '') {
-    const phases = {
-      extracting: 'Извлекаю текст', blocks: 'Проверяю блоки в DeepSeek',
-      cross_check: 'Сверяю между блоками', local: 'Обрабатываю документы', queued: 'Ожидаю запуска',
-    };
-    const label = prefix + (phases[progress?.phase] || 'Обрабатываю документы');
-    setPhase(progress?.total ? label + ' · ' + progress.completed + ' / ' + progress.total : label);
+    setPhase(prefix + progressLabel(progress));
   }
 
   function addResult({ result, state }, scenario, request) {
@@ -64,7 +59,8 @@ export function createRequests({
     if (isUnavailable() || !canUseModel()) return;
     const question = request.query ? '\n\nЗапрос: ' + request.query : '';
     const instructions = workflow.get(request.scenario_id)?.draft.instruction;
-    const excerpts = sources.map(({ title, quote }) => '«' + title + '»\n' + quote).join('\n\n');
+    const excerpts = sources.map(({ title, quote, location }) => '«' + title + '»'
+      + (location?.kind === 'pdf' ? ' · стр. ' + location.page : '') + '\n' + quote).join('\n\n');
     setBusy(true);
     try {
       const preview = 'Отправить в DeepSeek перечисленные выдержки и их идентификаторы?\n\n' + excerpts + question
@@ -138,26 +134,6 @@ export function createRequests({
     addMessage(reply.text, 'assistant', 'DeepSeek', '', { generalChat: true });
   }
 
-  async function runWebSearch() {
-    if (isUnavailable() || !canUseModel() || currentId() !== 'search') return;
-    const initialText = readComposer().documents.length ? '' : editorInput.value.trim();
-    hidePicker();
-    const query = await confirmPublicSearch(initialText);
-    if (!query || isUnavailable() || !canUseModel() || currentId() !== 'search') return;
-    const scenario = { name: 'Поиск в интернете', color: currentScenario()?.color };
-    const request = publicSearchRequest(query);
-    setBusy(true);
-    try {
-      addMessage(query, 'user', scenario.name, scenario.color);
-      setPhase('Ищу в интернете…');
-      addResult(await runScenario(request, (progress) => noteProgress(progress, 'Интернет · ')), scenario, request);
-    } catch (error) {
-      addMessage(error.message, 'assistant', scenario.name, scenario.color);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function assistSearch(request, sources, initialText = '') {
     setPhase('Подтвердите отправку в DeepSeek…');
     const next = await approveSearchModel(request, sources, initialText);
@@ -167,6 +143,37 @@ export function createRequests({
     const issue = searchModelIssue(run.result);
     if (issue) addMessage(issue, 'assistant', 'DeepSeek');
     else addResult(run, { name: 'DeepSeek' }, next);
+  }
+
+  async function submitFullCheck(scenario, documents, query, categories, categoryLabels, instruction) {
+    const pdfs = documents.filter(({ format }) => format === 'pdf');
+    const ready = pdfs.filter(({ version }) => version);
+    if (!ready.length) throw new Error(pdfs[0]?.reason || 'Версия PDF недоступна.');
+    const preview = [
+      'DeepSeek получит весь доступный извлечённый текст перечисленных версий PDF, номера страниц и идентификаторы фрагментов. Каждый PDF проверяется отдельно.',
+      ready.map((doc) => documentLabel(doc) + '\nВерсия: ' + doc.version).join('\n\n'),
+      categories.length && 'Проверки: ' + categories.map((key) => categoryLabels[key]).join(', '),
+      query && 'Запрос: ' + query,
+      instruction && 'Инструкция сценария: ' + instruction,
+    ].filter(Boolean).join('\n\n');
+    if (!await approveTransfer(preview, ready.length === 1 ? ready[0].original_url : undefined)) return;
+
+    editorInput.value = '';
+    addMessage(query, 'user', scenario.name, scenario.color, {
+      attachments: pdfs.map((doc) => ({ id: doc.id, title: documentLabel(doc), format: doc.format, original_url: doc.original_url })),
+    });
+    for (const doc of pdfs.filter(({ version }) => !version)) {
+      addMessage(documentLabel(doc) + ' · ' + (doc.reason || 'Версия PDF недоступна.'), 'assistant', scenario.name, scenario.color);
+    }
+    queueChecks(scenario, ready.map((doc) => ({
+      document: { id: doc.id, title: documentLabel(doc) },
+      request: {
+        scenario_id: 'full_ai', query, document_ids: [doc.id], versions: { [doc.id]: doc.version },
+        permissions: { allow_model: true, full_text: { document_id: doc.id, version: doc.version, approved: true } },
+        ...(categories.length && { parameters: [{ id: 'full_ai', categories }] }),
+      },
+    })));
+    clearAttachments();
   }
 
   async function run() {
@@ -215,10 +222,8 @@ export function createRequests({
       const selected = searchMentions.length ? documents.filter((doc) => searchMentions.includes(doc.id)) : scope();
       const eligible = selected.filter(accepts);
       const scopedIds = new Set(selected.map(({ id }) => id));
-      if (id !== 'spelling') {
-        await waitForFiles(eligible.filter(({ format }) => format === 'pdf').map(({ id }) => id),
-          'Распознаю PDF перед ответом…');
-      }
+      await waitForFiles(eligible.filter(({ format }) => format === 'pdf').map(({ id }) => id),
+        'Распознаю PDF перед ответом…');
       const refreshed = await freshDocuments(document_ids);
       replaceDocuments(refreshed);
       const scoped = refreshed.filter(({ id }) => scopedIds.has(id));
@@ -230,12 +235,15 @@ export function createRequests({
       if (id === 'search' && /^\d[\p{L}\d/-]*$/u.test(query) && !/^\d{4}-\d{2}-\d{2}$/.test(query)) query = '№' + query;
       if (query.length > 4000) throw new Error('Сократите запрос с учётом настроек выбранного сценария до 4000 символов.');
       const categories = id === 'full_ai' ? selectedCategories ?? Object.keys(fullCategories) : [];
+      if (id === 'full_ai') {
+        await submitFullCheck(scenario, scoped, query, categories, fullCategories, spec.draft.instruction);
+        return;
+      }
       if (spec.operations.some((operation) => operation.id === 'full_ai')) {
         const pdf = scoped.find(({ format }) => format === 'pdf');
         if (!pdf?.version) throw new Error(pdf?.reason || 'Версия PDF недоступна.');
         const preview = 'DeepSeek получит весь доступный извлечённый текст PDF «' + documentLabel(pdf)
           + '», номера страниц и идентификаторы фрагментов.\n\nВерсия: ' + pdf.version
-          + (categories.length ? '\n\nПроверки: ' + categories.map((key) => fullCategories[key]).join(', ') : '')
           + (query ? '\n\nЗапрос: ' + query : '') + (spec.draft.instruction ? '\n\nИнструкция сценария: ' + spec.draft.instruction : '');
         if (!await approveTransfer(preview, pdf.original_url)) return;
         permissions.allow_model = true;
@@ -244,13 +252,12 @@ export function createRequests({
       const request = {
         scenario_id: id, query, document_ids, mention_ids: searchMentions, permissions,
         versions: Object.fromEntries(scoped.filter(({ version }) => version).map((doc) => [doc.id, doc.version])),
-        ...(categories.length && { parameters: [{ id: 'full_ai', categories }] }),
       };
       if (!editorInput.hidden) editorInput.value = '';
       const attachments = refreshed.map((doc) => ({ id: doc.id, title: documentLabel(doc), format: doc.format, original_url: doc.original_url }));
       const title = scenario.name + (id === 'summary' && summaryFormat === 'tasks' ? ' · Таблица поручений' : '');
       addMessage(text, 'user', title, scenario.color, { attachments });
-      clearAttachments();
+      if (id !== 'package') clearAttachments();
       noteProgress();
       const run = await runScenario(request, noteProgress);
       addResult(run, scenario, request);
@@ -266,5 +273,5 @@ export function createRequests({
     }
   }
 
-  return { run, runWebSearch, sendExcerpt, stopOcrWait: () => recognitionWait?.abort() };
+  return { run, sendExcerpt, stopOcrWait: () => recognitionWait?.abort() };
 }

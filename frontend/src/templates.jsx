@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { RequestError, useResource } from "./ui.jsx";
+import { DocumentDraft, documentDraftApi } from "./document-draft.jsx";
+import "./document-draft.css";
 
 const templatesUrl = "/api/v1/templates";
 const docxType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -38,9 +40,9 @@ function errorAttributes(name, message) {
   return message ? { "aria-invalid": true, "aria-describedby": `${name}-error` } : {};
 }
 
-function PointsField({ field, name, errors, required }) {
+function PointsField({ field, name, errors, required, defaults }) {
   const minimum = field.minItems ?? 0;
-  const [rows, setRows] = useState(() => Array.from({ length: Math.max(minimum, 1) }, (_, index) => index));
+  const [rows, setRows] = useState(() => Array.from({ length: Math.max(minimum, defaults.length, 1) }, (_, index) => index));
   const nextRow = useRef(rows.length);
 
   return (
@@ -52,7 +54,7 @@ function PointsField({ field, name, errors, required }) {
         return (
           <div className="template-point" key={row}>
             <label htmlFor={key}>Пункт {index + 1}</label>
-            <textarea name={name} id={key} rows={2} required={required}
+            <textarea name={name} id={key} rows={2} required={required} defaultValue={defaults[row] ?? ""}
               {...errorAttributes(key, errors[key])} />
             <FieldError name={key} message={errors[key]} />
             {rows.length > minimum && <button className="button secondary" type="button"
@@ -69,14 +71,15 @@ function PointsField({ field, name, errors, required }) {
   );
 }
 
-function FormFields({ schema, definitions, errors, prefix = [] }) {
+function FormFields({ schema, definitions, errors, defaults, prefix = [] }) {
   return Object.entries(schema.properties).map(([key, property]) => {
     const field = resolveField(property, definitions);
     const path = [...prefix, key];
     const name = path.join(".");
     const required = schema.required?.includes(key);
     if (field.type === "array") {
-      return <PointsField key={name} field={field} name={name} errors={errors} required={required} />;
+      return <PointsField key={name} field={field} name={name} errors={errors} required={required}
+        defaults={defaults[name] ?? []} />;
     }
     if (field.type === "object") {
       return (
@@ -84,7 +87,7 @@ function FormFields({ schema, definitions, errors, prefix = [] }) {
           <legend>{field.title}</legend>
           <FieldError name={name} message={errors[name]} />
           <div className="case-fields-row">
-            <FormFields schema={field} definitions={definitions} errors={errors} prefix={path} />
+            <FormFields schema={field} definitions={definitions} errors={errors} defaults={defaults} prefix={path} />
           </div>
         </fieldset>
       );
@@ -92,9 +95,9 @@ function FormFields({ schema, definitions, errors, prefix = [] }) {
     return (
       <div className="template-field" key={name}>
         <label htmlFor={name}>{field.title}{required ? " *" : ""}</label>
-        {field.multiline ? <textarea id={name} name={name} rows={3} required={required}
+        {field.multiline ? <textarea id={name} name={name} rows={3} required={required} defaultValue={defaults[name] ?? ""}
           {...errorAttributes(name, errors[name])} /> :
-          <input id={name} name={name} type={field.format === "date" ? "date" : "text"} required={required}
+          <input id={name} name={name} type={field.format === "date" ? "date" : "text"} required={required} defaultValue={defaults[name] ?? ""}
             {...errorAttributes(name, errors[name])} />}
         <FieldError name={name} message={errors[name]} />
       </div>
@@ -102,7 +105,7 @@ function FormFields({ schema, definitions, errors, prefix = [] }) {
   });
 }
 
-function TemplateForm({ template }) {
+function TemplateForm({ template, defaults }) {
   const endpoint = `${templatesUrl}/${encodeURIComponent(template.id)}/versions/${encodeURIComponent(template.version)}`;
   const schema = useResource(endpoint);
   const [errors, setErrors] = useState({});
@@ -172,7 +175,7 @@ function TemplateForm({ template }) {
         <p className="meta-label">Версия {template.version}</p>
         {template.demo && <p className="muted">Демонстрационный бланк.</p>}
       </header>
-      <FormFields schema={schema.data} definitions={definitions} errors={errors} />
+      <FormFields schema={schema.data} definitions={definitions} errors={errors} defaults={defaults} />
       <div className="template-actions">
         <button className="button primary" type="submit" disabled={pending}>
           {pending ? "Подготавливаю DOCX…" : "Скачать DOCX"}
@@ -184,26 +187,70 @@ function TemplateForm({ template }) {
   );
 }
 
-export function Templates() {
+function TemplateSession({ template, profile, draft, onSaved, aiAvailable }) {
+  const [proposal, setProposal] = useState({ revision: 0, defaults: {} });
+
+  function applyDraft(fields) {
+    const defaults = { points: [] };
+    for (const { field, value } of fields) {
+      if (field === "points") defaults.points.push(value);
+      else defaults[field] = value;
+    }
+    setProposal((current) => ({ revision: current.revision + 1, defaults }));
+  }
+
+  return <>
+    {aiAvailable && <DocumentDraft template={template} profile={profile} draft={draft}
+      onSaved={onSaved} onDraft={applyDraft} />}
+    <TemplateForm key={proposal.revision} template={template} defaults={proposal.defaults} />
+  </>;
+}
+
+export function Templates({ initialInputs, initialBrief, notices }) {
   const catalog = useResource(templatesUrl);
-  const [selected, setSelected] = useState(null);
+  const profiles = useResource(documentDraftApi + "/profiles");
+  const [choice, setChoice] = useState(null);
+  const [inputs, setInputs] = useState(initialInputs);
+  const [brief, setBrief] = useState(initialBrief);
+  const saved = profiles.data?.find(({ id }) => id === choice?.profile?.id);
+  const profile = choice?.profile;
+  const template = profile
+    ? { ...catalog.data?.find(({ id }) => id === profile.template_id),
+        id: profile.template_id, version: profile.template_version }
+    : choice?.template;
 
   return (
     <section className="templates-page">
-      <header className="section-heading"><h1 tabIndex={-1}>Создать документ</h1></header>
+      {initialInputs.length > 0 && <p>Добавлено документов для заполнения: {initialInputs.length}.</p>}
+      {notices.map((notice, index) => <p role="status" key={index}>{notice}</p>)}
       {catalog.error && <RequestError message={catalog.error} retry={catalog.retry} />}
       {!catalog.data && !catalog.error && <p className="muted" role="status">Загружаю бланки…</p>}
       {catalog.data?.length === 0 && <p className="empty surface" role="status">В каталоге пока нет бланков.</p>}
+      {profiles.error && <RequestError message={profiles.error === "Not Found"
+        ? "Запущенный сервер поддерживает ручное заполнение. Перезапустите Докозавр для запуска ИИ и сохранения сценариев."
+        : profiles.error} retry={profiles.retry} />}
+      {profiles.data?.length > 0 && <label className="draft-profile-select">
+        Сохранённый сценарий создания
+        <select value={saved?.id ?? ""} onChange={(event) => {
+          const item = profiles.data.find(({ id }) => id === event.target.value);
+          setChoice(item ? { profile: item } : null);
+        }}>
+          <option value="">Выбрать бланк вручную</option>
+          {profiles.data.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
+        </select>
+      </label>}
       {catalog.data?.length > 0 && (
         <div className="template-selector" role="group" aria-label="Бланк документа">
           {catalog.data.map((item) => (
             <button type="button" className="button secondary" key={item.id}
-              aria-pressed={selected?.id === item.id && selected.version === item.version}
-              onClick={() => setSelected(item)}>{item.title}</button>
+              aria-pressed={!profile && template?.id === item.id && template.version === item.version}
+              onClick={() => setChoice({ template: item })}>{item.title}</button>
           ))}
         </div>
       )}
-      {selected && <TemplateForm key={`${selected.id}/${selected.version}`} template={selected} />}
+      {template && <TemplateSession key={profile?.id ?? `${template.id}/${template.version}`}
+        template={template} profile={profile} draft={{ inputs, setInputs, brief, setBrief }}
+        onSaved={profiles.retry} aiAvailable={profiles.error !== "Not Found"} />}
     </section>
   );
 }

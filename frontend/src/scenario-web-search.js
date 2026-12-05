@@ -1,26 +1,9 @@
 import "./scenario-web-search.css";
 
-export function publicSearchRequest(publicQuery, automatic = false) {
-  return {
-    scenario_id: "consultation",
-    public_query: publicQuery,
-    document_ids: [],
-    permissions: { allow_web: true, ...(automatic && { allow_model: true }) },
-  };
-}
-
-export function confirmPublicSearch(initialText = "") {
-  return confirmSearch({ initialText });
-}
-
 export function confirmAssistedSearch({ initialText = "", question = "", excerpts = [], allowPublic = true }) {
-  return confirmSearch({ initialText, question, excerpts, allowPublic, automatic: true });
-}
-
-function confirmSearch({ initialText, question, excerpts = [], allowPublic = true, automatic = false }) {
   const dialog = document.createElement("dialog");
   dialog.className = "public-search-dialog";
-  const heading = automatic ? "Поиск с DeepSeek" : "Поиск в интернете";
+  const heading = "Поиск с DeepSeek";
   dialog.setAttribute("aria-label", heading);
   const form = document.createElement("form");
   form.method = "dialog";
@@ -38,16 +21,14 @@ function confirmSearch({ initialText, question, excerpts = [], allowPublic = tru
   const note = document.createElement("p");
   note.textContent = excerpts.length
     ? allowPublic
-      ? "DeepSeek получит вопрос и показанные выдержки. Для веб-поиска он сможет использовать только отдельный публичный запрос."
+      ? "DeepSeek получит вопрос и показанные выдержки. Если понадобятся открытые источники, DeepSeek сможет использовать для поиска только публичный запрос."
       : "DeepSeek получит вопрос и показанные выдержки."
-    : automatic
-      ? "DeepSeek получит этот публичный запрос и решит, нужно ли искать в интернете."
-      : "В DeepSeek уйдёт только этот запрос. Используйте открытые сведения.";
+    : "DeepSeek получит этот публичный запрос и решит, нужно ли искать в интернете.";
   const actions = document.createElement("div");
   const cancel = document.createElement("button");
   cancel.value = "cancel";
   cancel.formNoValidate = true;
-  cancel.textContent = automatic ? "Оставить локальный ответ" : "Отмена";
+  cancel.textContent = "Оставить локальный ответ";
   const confirm = document.createElement("button");
   confirm.value = "confirm";
   confirm.textContent = "Отправить в DeepSeek";

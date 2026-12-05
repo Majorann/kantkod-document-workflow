@@ -14,8 +14,13 @@ Version = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 Format = Literal["pdf", "docx", "xlsx", "txt", "md", "png", "jpg", "jpeg"]
 CHANGE_IMPACT_FORMATS: tuple[Format, ...] = ("pdf", "docx")
 OperationId = Literal["search", "summary", "package", "change_impact", "spelling", "full_ai", "consultation"]
-Color = Literal["blue", "teal", "green", "amber", "violet", "slate"]
-Icon = Literal["search", "summary", "package", "spellcheck", "scan", "settings", "wand"]
+Color = Literal["blue", "teal", "green", "amber", "violet", "slate", "red", "orange", "pink", "indigo", "lime", "cyan"]
+Icon = Literal[
+    "search", "summary", "package", "spellcheck", "scan", "settings", "wand",
+    "folder", "archive", "clipboard", "checklist", "pen", "book", "bookmark",
+    "calendar", "clock", "mail", "people", "building", "scales", "link", "lock",
+    "chart", "table", "globe", "flag", "star", "bulb", "code", "briefcase", "tag",
+]
 FullCategory = Literal[
     "contradictions", "dates_deadlines", "object_names", "terminology", "references",
     "ambiguity", "obligations", "language",

@@ -3,15 +3,11 @@ import React, { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { PackagePairReview } from "./scenario-package-review.jsx";
+import { openDocumentDraft, resultDraftSources } from "./document-draft-entry.js";
+import { scenarioIconPaths } from "./scenario-icons.js";
 
 const paths = {
-  search: "M20 20l-4.1-4.1M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z",
-  summary: "M7 3h7l4 4v14H7zM14 3v5h4M10 12h5m-5 4h5",
-  package: "m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5",
-  spellcheck: "m2 17 5-11 5 11m-8-4h6m4 3 2 2 5-6",
-  scan: "M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6zM9 12l2 2 4-4",
-  settings: "M5 6h14M5 12h14M5 18h14M9 4v4m6 2v4m-5 2v4",
-  wand: "m4 20 12-12 3 3L7 23zM7 6v4M5 8h4m10-6v4m-2-2h4M20 15v4m-2-2h4",
+  ...scenarioIconPaths,
   plus: "M12 5v14M5 12h14",
   at: "M16 7v7a2 2 0 0 0 4 0v-2a8 8 0 1 0-5 7m1-8a4 4 0 1 0-1 3",
   send: "M12 19V5m-6 6 6-6 6 6",
@@ -127,6 +123,7 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
     ? sources.filter(({ quote }) => quote.length <= 1200).slice(0, 8)
     : [];
   const missing = (result?.actions ?? []).filter(({ type }) => type === "attach_missing");
+  const draftSources = resultDraftSources(result, turn.libraryResult);
   const packageDocuments = result?.coverage.find(({ operation }) => operation === "package")?.documents
     .filter(({ format, state }) => format === "pdf" && state !== "skipped").map(({ document_id }) => document_id);
 
@@ -256,6 +253,11 @@ export function ScenarioReply({ turn, busy, onCancel, onFollowUp, onRerun, onAtt
               )}
             </>
           )}
+          {draftSources.length > 0 && <div className="scenario-reply-actions">
+            <button type="button" aria-haspopup="dialog" onClick={(event) => openDocumentDraft(draftSources, event.currentTarget)}>
+              Создать документ по источникам
+            </button>
+          </div>}
           {!pending && (
             <div className="scenario-reply-actions">
               {result?.markdown && <button type="button" onClick={async () => {

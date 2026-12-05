@@ -10,7 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ..core.analysis_history import review_version
-from ..core.appendix_draft import HEADING_START, fragments_through
+from ..core.appendix_draft import HEADING_START, fragments_through, heading_at_page_start
 from ..core.document_relationships import ATTACHMENT, KIND, NUMBER, normalize_title
 from ..core.document_search import DATE, Excerpt, document_date, make_excerpt
 from ..core.library import Document
@@ -319,6 +319,7 @@ def resolve_mentions(files: list[ReportFile]) -> tuple[list[ReportLink], list[Re
     identities = defaultdict(dict)
     titles = defaultdict(dict)
     own_identity = {}
+    headings = [read_act_heading(file) for file in files]
     for file in files:
         entry = file.document.entry
         # A heading must begin a line on the first page. A citation in a body sentence is not an identity.
@@ -357,7 +358,16 @@ def resolve_mentions(files: list[ReportFile]) -> tuple[list[ReportLink], list[Re
                     if key is not None and key != own_identity.get(document_id):
                         cite = make_excerpt(document, page.number, fragments_through(reference_window, match.end()))
                         matches = {doc_id: target for doc_id, target in identities.get(key, {}).items() if doc_id != document_id}
-                        link = mention_link(match[0], cite, matches)
+                        uncertain = [heading for heading in headings if heading.key is None
+                                     and heading.kind in (None, key[0]) and heading.act_date in (None, key[1])]
+                        if uncertain:
+                            link = ReportLink(
+                                label=match[0], state="needs_review", evidence=[cite],
+                                reason="Реквизиты одного или нескольких PDF, включая возможную ссылку на сам документ, "
+                                       "не удалось прочитать полностью. Сверьте первые страницы с оригиналами.",
+                            )
+                        else:
+                            link = mention_link(match[0], cite, matches)
                         links.append(link)
                         if link.state == "matched":
                             explicit_pairs.add(frozenset(item.document_id for item in link.evidence))
@@ -402,6 +412,9 @@ def mention_link(label: str, source: Excerpt, matches: dict[str, Excerpt | None]
         return ReportLink(label=label, state="needs_review", reason="В комплекте несколько подходящих PDF.", evidence=[source])
     target = next(iter(matches.values()), None)
     if target is None:
+        if matches:
+            return ReportLink(label=label, state="needs_review", evidence=[source],
+                              reason="Реквизиты возможного PDF найдены в карточке, но не подтверждены на странице. Сверьте оригинал.")
         reason = "Ссылка найдена, но документ с такими реквизитами среди загруженных PDF не подтверждён."
         return ReportLink(label=label, state="mentioned", reason=reason, evidence=[source])
     if title_only:
@@ -480,6 +493,20 @@ def appendix_results(
             continue
         state = "matched" if check.status == "pass" else "needs_review" if check.status == "needs_review" else "mentioned"
         links.append(ReportLink(label=label, state=state, reason=check.reason, evidence=quotes))
+        # A same-number heading is only a candidate: the parent can still be different.
+        # Keep each candidate separate so that both exact passages can be approved for review.
+        if state == "needs_review" and len(quotes) == 1:
+            expected = re.search(r"№\s*(\d+)", label)
+            if expected:
+                for page in document.ocr.pages:
+                    draft = heading_at_page_start(page.fragments)
+                    if draft and draft.number == expected[1] and page.number > quotes[0].page:
+                        candidate = make_excerpt(document, page.number, draft.fragments)
+                        links.append(ReportLink(
+                            label=label, state="needs_review", appendix_candidate=True,
+                            reason="Найден заголовок с таким номером. Принадлежность к разделу требует сверки.",
+                            evidence=[quotes[0], candidate],
+                        ))
         if check.status == "mismatch" and file.coverage.state == "checked":
             findings.append(ReportFinding(label=label, state="mismatch", reason=check.reason, evidence=quotes))
     return links, findings

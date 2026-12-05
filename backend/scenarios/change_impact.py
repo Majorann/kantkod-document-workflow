@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from threading import Event
 
 from ..checks.package_deadline import CONDITIONAL_HEADING, Deadline, PREPARATION_CUE, PRIMARY_CUE, parse_deadline
+from ..checks.package_report import ACT_NAMES, PACKAGE_REFERENCE, ActKey, amendment_key
+from ..core.document_relationships import normalize_title
 from ..core.ocr import check_interrupted
 from ..core.revisions import RevisionCoverageError, revision_lines, revision_opcodes
 from .documents import Selected, make_source
@@ -13,6 +15,46 @@ from .results import Output
 
 ROLE_LABELS = ("Старая редакция", "Новая редакция", "Инструкция")
 NUMBERED_PARAGRAPH = re.compile(r"\s*(?:\d+(?:\.\d+)*[.)]|\d+(?:\.\d+)+)\s+")
+AUTHORITY = re.compile(
+    r"^(?:правительств\w*|администраци\w*|министерств\w*|департамент\w*|"
+    r"комитет\w*|управлени\w*|служб\w*|агентств\w*|губернатор\w*|глав[аы]|совет\w*|дум[аы])\s+\w",
+)
+
+
+@dataclass(frozen=True)
+class RevisionHeader:
+    key: ActKey
+    authority: str
+    sources: list[Source]
+
+
+def revision_header(opening: list[Source]) -> RevisionHeader | None:
+    candidates = []
+    for index, source in enumerate(opening):
+        if NUMBERED_PARAGRAPH.match(source.quote):
+            break
+        for end in range(index + 1, min(index + 3, len(opening)) + 1):
+            parts = opening[index:end]
+            text = " ".join(" ".join(part.quote.split()) for part in parts)
+            match = PACKAGE_REFERENCE.match(text)
+            if (key := amendment_key(match)) is None or text[match.end():].strip(" ."):
+                continue
+            kind = ACT_NAMES.get(key[0], match["kind"].casefold())
+            if match["kind"].casefold() != kind:
+                continue
+            authority = normalize_title(match["issuer"])
+            preceding = opening[index - 1] if index else None
+            separate = normalize_title(preceding.quote) if preceding else ""
+            if AUTHORITY.match(separate):
+                if authority and authority != separate:
+                    break
+                if not authority:
+                    authority = separate
+                    parts = [preceding, *parts]
+            if AUTHORITY.match(authority):
+                candidates.append(RevisionHeader(key, authority, parts))
+            break
+    return candidates[0] if len(candidates) == 1 else None
 
 
 @dataclass(frozen=True)
@@ -38,7 +80,9 @@ def paragraphs(document: Selected):
         yield parts
 
 
-def read_pdf_clauses(document: Selected, output: Output, cancel: Event) -> tuple[list[str], list[Clause], str]:
+def read_pdf_clauses(
+    document: Selected, output: Output, cancel: Event,
+) -> tuple[list[str], list[Clause], str, RevisionHeader | None]:
     try:
         coverage_lines = revision_lines(document.pdf)
     except RevisionCoverageError as error:
@@ -88,14 +132,22 @@ def read_pdf_clauses(document: Selected, output: Output, cancel: Event) -> tuple
         ))
         problem = ("Нужный пункт занимает несколько страниц или превышает предел цитаты в 600 символов."
                    if uncitable else "")
-        return lines, candidates, problem
+        first_page = next(page for page in document.pdf.ocr.pages if page.number == 1)
+        opening = sorted((part for part in first_page.fragments if part.text.strip()), key=lambda part: part.line)[:8]
+        header = revision_header([
+            make_source(document, PdfLocation(page=1, fragment_ids=[part.fragment_id]), part.text, "ocr")
+            for part in opening
+        ])
+        return lines, candidates, problem, header
     output.coverage.documents.append(DocumentCoverage(
         document_id=document.card.id, format="pdf", state="skipped", reason=reason,
     ))
-    return [], [], reason
+    return [], [], reason, None
 
 
-def read_word_clauses(document: Selected, output: Output, cancel: Event) -> tuple[list[str], list[Clause], str]:
+def read_word_clauses(
+    document: Selected, output: Output, cancel: Event,
+) -> tuple[list[str], list[Clause], str, RevisionHeader | None]:
     try:
         check_interrupted(cancel)
         passages = read_office(document.path, "docx", strict_word=True)
@@ -109,7 +161,7 @@ def read_word_clauses(document: Selected, output: Output, cancel: Event) -> tupl
         output.coverage.documents.append(DocumentCoverage(
             document_id=document.card.id, format="docx", state="skipped", reason=reason,
         ))
-        return [], [], reason
+        return [], [], reason, None
 
     lines = []
     candidates = []
@@ -134,7 +186,13 @@ def read_word_clauses(document: Selected, output: Output, cancel: Event) -> tupl
         document_id=document.card.id, format="docx", state="processed",
         elements_seen=len(lines), elements_selected=len(candidates) + uncitable,
     ))
-    return lines, candidates, "Нужный абзац Word превышает предел цитаты в 600 символов." if uncitable else ""
+    opening = []
+    for part in passages[:8]:
+        if part.location.section != 1 or part.location.element == "table_cell":
+            break
+        opening.append(make_source(document, part.location, part.quote, "structured"))
+    problem = "Нужный абзац Word превышает предел цитаты в 600 символов." if uncitable else ""
+    return lines, candidates, problem, revision_header(opening)
 
 
 def needs_review(output: Output, reason: str, sources=()):
@@ -145,7 +203,7 @@ def needs_review(output: Output, reason: str, sources=()):
 
 def select_clause(document, role, output, cancel, actor=None):
     reader = read_pdf_clauses if document.card.format == "pdf" else read_word_clauses
-    lines, clauses, reason = reader(document, output, cancel)
+    lines, clauses, reason, header = reader(document, output, cancel)
     if actor is not None:
         relevant = [item for item in clauses if item.deadline is None or item.deadline.actor == actor]
         if clauses and not relevant:
@@ -168,8 +226,8 @@ def select_clause(document, role, output, cancel, actor=None):
     if reason:
         return lines, None, f"{role}. {reason}", [
             source for item in clauses[:2] for source in (item.condition, item.source) if source is not None
-        ]
-    return lines, clauses[0], "", [clauses[0].source]
+        ], header
+    return lines, clauses[0], "", [clauses[0].source], header
 
 
 def duration(days: int, unit: str, *, genitive=False) -> str:
@@ -184,30 +242,39 @@ def duration(days: int, unit: str, *, genitive=False) -> str:
 
 
 def change_impact(documents: list[Selected], output: Output, cancel: Event):
-    before, old, reason, sources = select_clause(documents[0], ROLE_LABELS[0], output, cancel)
+    before, old, reason, sources, old_header = select_clause(documents[0], ROLE_LABELS[0], output, cancel)
     if reason:
         return needs_review(output, reason, sources)
-    after, new, reason, new_sources = select_clause(documents[1], ROLE_LABELS[1], output, cancel)
+    after, new, reason, new_sources, new_header = select_clause(documents[1], ROLE_LABELS[1], output, cancel)
     sources += new_sources
     if reason:
         return needs_review(output, reason, sources)
+    headers = (old_header, new_header)
+    if (old_header is None or new_header is None
+            or old_header.key != new_header.key or old_header.authority != new_header.authority):
+        output.coverage.documents.append(DocumentCoverage(
+            document_id=documents[2].card.id, format=documents[2].card.format, state="skipped",
+            reason="Срок в инструкции не проверен: связь редакций не подтверждена.",
+        ))
+        evidence = [source for header, clause_source in zip(headers, sources)
+                    for source in (header.sources if header else [clause_source])]
+        if old_header is None or new_header is None:
+            missing = ", ".join(role for role, header in zip(ROLE_LABELS, headers) if header is None)
+            return needs_review(output, "Не удалось подтвердить связь редакций. Не прочитаны однозначные реквизиты "
+                                f"(вид, орган, дата и номер) у следующих файлов: {missing}.", evidence)
+        return needs_review(output, "Реквизиты старой и новой редакций различаются. Проверьте, относятся ли оба файла "
+                            "к одному документу, по шапкам оригиналов.", evidence)
     previous, current = old.deadline, new.deadline
     if previous.actor != current.actor or previous.unit != current.unit:
         return needs_review(output, "В редакциях различается исполнитель или вид дней. Изменение срока той же обязанности не подтверждено.", sources)
-    if previous.days == current.days:
-        output.summary = "Срок обязанности не изменился"
-        output.add("confirmed", output.summary,
-                   f"В обеих редакциях указан срок {duration(current.days, current.unit)}.", sources,
-                   code="change_impact_unchanged")
-        return
+    if previous.days != current.days:
+        changed = [part for part in revision_opcodes(before, after) if part[0] != "equal"]
+        old_changed = any(max(start, old.span.start) < min(stop, old.span.stop) for _, start, stop, _, _ in changed)
+        new_changed = any(max(start, new.span.start) < min(stop, new.span.stop) for _, _, _, start, stop in changed)
+        if not (old_changed and new_changed):
+            return needs_review(output, "Сравнение редакций не подтвердило изменение в найденных пунктах.", sources)
 
-    changed = [part for part in revision_opcodes(before, after) if part[0] != "equal"]
-    old_changed = any(max(start, old.span.start) < min(stop, old.span.stop) for _, start, stop, _, _ in changed)
-    new_changed = any(max(start, new.span.start) < min(stop, new.span.stop) for _, _, _, start, stop in changed)
-    if not (old_changed and new_changed):
-        return needs_review(output, "Сравнение редакций не подтвердило изменение в найденных пунктах.", sources)
-
-    _, instruction, reason, instruction_sources = select_clause(
+    _, instruction, reason, instruction_sources, _ = select_clause(
         documents[2], ROLE_LABELS[2], output, cancel, actor=current.actor,
     )
     sources += instruction_sources
@@ -219,7 +286,16 @@ def change_impact(documents: list[Selected], output: Output, cancel: Event):
     output.coverage.deadline_comparisons = 1
     reference = f"п. {instruction.point}" if instruction.point else "указанный фрагмент"
     location = f"п. {instruction.point}" if instruction.point else "указанном фрагменте"
-    if actual.days == current.days:
+    if previous.days == current.days:
+        same = duration(current.days, current.unit)
+        if actual.days != current.days:
+            return needs_review(output, f"В обеих редакциях указан срок {same}, а в {location} инструкции — "
+                                f"{duration(actual.days, actual.unit)}. Проверьте роли файлов и сроки по цитатам.", sources)
+        output.summary = "Срок обязанности не изменился"
+        output.add("confirmed", output.summary,
+                   f"В обеих редакциях и в {location} инструкции указан срок {same}.", sources,
+                   code="change_impact_unchanged")
+    elif actual.days == current.days:
         output.summary = "Срок согласован"
         output.add("confirmed", output.summary,
                    f"В новой редакции и в {location} инструкции указан срок {duration(current.days, current.unit)}.",

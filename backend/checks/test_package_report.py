@@ -148,6 +148,28 @@ class PackageReportAmendmentsTest(unittest.TestCase):
     revised = [issuer, "ПОСТАНОВЛЕНИЕ", "от 25 ноября 2020 г. № 855"]
     previous = [issuer, "ПОСТАНОВЛЕНИЕ", "от 20 июля 2021 г. № 432"]
 
+    def test_unreadable_own_date_does_not_claim_self_reference_is_missing(self):
+        links = self.report({"act": [self.issuer, "ПОСТАНОВЛЕНИЕ", "от C4 октября 2021 г. N2 655",
+                                     "Приложение к постановлению Правительства Калининградской области от 04 октября 2021 г. М 655"]})
+        link, = [item for item in links if "655" in item.label]
+        self.assertEqual(link.state, "needs_review")
+        self.assertIn("реквизиты", link.reason.lower())
+
+    def test_unreadable_other_cover_prevents_claim_of_absence(self):
+        links = self.report({"source": [self.issuer, "ПОСТАНОВЛЕНИЕ", "от 21 октября 2021 г. № 703",
+                                        "В соответствии с постановлением Правительства Калининградской области от 04 октября 2021 г. № 655"],
+                             "possible": [self.issuer, "ПОСТАНОВЛЕНИЕ", "от C4 октября 2021 г. N2 655"]})
+        link, = [item for item in links if "655" in item.label]
+        self.assertEqual(link.state, "needs_review")
+
+    def test_unreadable_cover_prevents_confirming_unique_match(self):
+        links = self.report({"source": [self.issuer, "ПОСТАНОВЛЕНИЕ", "от 21 октября 2021 г. № 703",
+                                        "В соответствии с постановлением Правительства Калининградской области от 25 ноября 2020 г. № 855"],
+                             "target": self.revised,
+                             "unclear": [self.issuer, "ПОСТАНОВЛЕНИЕ", "от C5 ноября 2020 г. № 855"]})
+        link, = [item for item in links if "855" in item.label]
+        self.assertEqual(link.state, "needs_review")
+
     def report(self, texts):
         with TemporaryDirectory() as directory:
             documents = []

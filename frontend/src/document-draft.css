@@ -1,0 +1,113 @@
+.document-draft-dialog {
+  --space-2: .5rem;
+  --space-3: .75rem;
+  --space-4: 1rem;
+  --control-radius: .5rem;
+  --line: #ffffff21;
+  --field-line: #ffffff47;
+  --background: #25252e;
+  color-scheme: dark;
+  color: #eeedf3;
+  background: #1d1d24;
+  width: min(52rem, calc(100vw - 1.5rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  box-sizing: border-box;
+  padding: clamp(.85rem, 3vw, 1.5rem);
+  border: 1px solid var(--line);
+  border-radius: 1.25rem;
+  box-shadow: 0 1.5rem 4rem #0005;
+  font: inherit;
+}
+
+.document-draft-dialog::backdrop { background: #0c0c13b8; }
+.document-draft-dialog *, .document-draft-dialog *::before { box-sizing: border-box; }
+.document-draft-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: 1rem; }
+.document-draft-dialog-header h1 { font-size: clamp(1.25rem, 4vw, 1.7rem); margin: 0; line-height: 1.2; }
+.document-draft-dialog .button { display: inline-flex; align-items: center; justify-content: center; justify-self: start;
+  min-height: 2.4rem; max-width: 100%; padding: .5rem .85rem; border: 1px solid var(--field-line);
+  border-radius: .65rem; font: inherit; text-align: center; cursor: pointer; }
+.document-draft-dialog .secondary { color: inherit; background: #ffffff0f; }
+.document-draft-dialog .secondary:hover { background: #ffffff1a; }
+.document-draft-dialog .primary, .document-draft-dialog [aria-pressed="true"] { background: #d7d0eb; color: #242135; }
+.document-draft-dialog .primary:hover { background: #e4dff2; }
+.document-draft-dialog .button:disabled, .document-draft-dialog fieldset:disabled .button { opacity: .48; cursor: default; }
+.document-draft-dialog .surface { border: 1px solid var(--line); border-radius: 1rem; background: #ffffff06; }
+.document-draft-dialog .case-fields { display: grid; gap: 1rem; }
+.document-draft-dialog .case-fields-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem; }
+.document-draft-dialog .template-field input, .document-draft-dialog .template-field textarea {
+  width: 100%; min-width: 0; border: 1px solid var(--field-line); border-radius: var(--control-radius);
+  padding: .55rem; background: var(--background); color: inherit; font: inherit;
+}
+.document-draft-dialog .muted, .document-draft-dialog .meta-label { color: #bfbbce; }
+.document-draft-dialog .template-field-error, .document-draft-dialog .request-error { color: #f0c1ba; }
+.document-draft-dialog .request-error { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.document-draft-dialog .draft-sources a { color: #d7d0eb; text-decoration: underline; }
+
+.templates-page {
+  display: grid;
+  gap: var(--space-4);
+  max-width: 52rem;
+  margin-inline: auto;
+}
+
+.template-selector, .draft-actions, .template-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.draft-panel, .template-form {
+  padding: clamp(1rem, 3vw, 1.65rem);
+  min-width: 0;
+  margin: 0;
+}
+
+.draft-panel h2, .template-form h2 { margin-top: 0; }
+.draft-controls, .draft-file-group, .template-field {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-2);
+}
+
+.draft-controls {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  gap: var(--space-4);
+  justify-items: start;
+}
+
+.draft-controls > :is(label, fieldset, section, div) { width: 100%; }
+.draft-controls label, .draft-profile-select { display: grid; gap: var(--space-2); }
+
+.draft-controls input, .draft-controls textarea, .draft-profile-select select {
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--field-line);
+  border-radius: var(--control-radius);
+  color: inherit;
+  background: var(--background);
+  font: inherit;
+}
+
+.draft-controls textarea { resize: vertical; }
+.draft-file-group, .template-field:is(fieldset) {
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  padding: var(--space-3);
+  margin-inline: 0;
+}
+
+.draft-file-group ul, .draft-passages, .draft-sources ul { padding-inline-start: 1.3rem; }
+.draft-file-group li { margin-block: .4rem; overflow-wrap: anywhere; }
+.draft-file-group li button { margin-inline-start: .5rem; }
+.draft-save { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-2); }
+.draft-save label { flex: 1 1 13rem; }
+.draft-transfer, .draft-sources { border-top: 1px solid var(--line); margin-top: var(--space-2); }
+.draft-passages { max-height: 20rem; overflow: auto; }
+.draft-quote { white-space: pre-wrap; overflow-wrap: anywhere; }
+.draft-sources blockquote, .draft-passages blockquote { margin-inline: 0; padding-inline-start: .75rem; border-inline-start: 2px solid var(--line); }
+.draft-sources li { margin-block: .75rem; overflow-wrap: anywhere; }
+.template-field-error { color: var(--danger, #b52738); margin: 0; }

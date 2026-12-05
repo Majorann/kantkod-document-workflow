@@ -44,9 +44,23 @@ $pages = foreach ($image in $images) {
             $result = Complete-WinRT ($engine.RecognizeAsync($bitmap)) (
                 [Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType=WindowsRuntime]
             )
+            $bounds = @()
+            if ($env:KANTKOD_OCR_GEOMETRY -eq '1') {
+                $bounds = @(foreach ($line in $result.Lines) {
+                    $words = @($line.Words | ForEach-Object { $_.BoundingRect })
+                    if (!$words.Count) { ,@(); continue }
+                    $left = ($words | Measure-Object -Property X -Minimum).Minimum
+                    $top = ($words | Measure-Object -Property Y -Minimum).Minimum
+                    $right = ($words | ForEach-Object { $_.X + $_.Width } | Measure-Object -Maximum).Maximum
+                    $bottom = ($words | ForEach-Object { $_.Y + $_.Height } | Measure-Object -Maximum).Maximum
+                    ,@(($left / $decoder.PixelWidth), ($top / $decoder.PixelHeight),
+                       ($right / $decoder.PixelWidth), ($bottom / $decoder.PixelHeight))
+                })
+            }
             [pscustomobject]@{
                 number = [int]($image.BaseName -replace '^page-', '')
                 lines = @($result.Lines | ForEach-Object { $_.Text })
+                bounds = $bounds
             }
         } finally {
             $bitmap.Dispose()

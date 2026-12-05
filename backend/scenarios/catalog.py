@@ -26,7 +26,7 @@ SPECS = {
     "summary": ("Краткая сводка", "Извлечение положений, сроков, обязательств и решений.", "summary", "teal"),
     "package": ("Проверка комплекта", "Связи, реквизиты, приложения и расхождения сроков.", "package", "green"),
     "change_impact": ("Что затронуло изменение?", "Проверьте, остался ли прежний срок в связанной инструкции.", "summary", "teal"),
-    "spelling": ("Орфография", "Локальный словарь и проверка исходного текстового слоя.", "spellcheck", "amber"),
+    "spelling": ("Орфография", "Локальная словарная проверка текста PDF и сохранённого OCR.", "spellcheck", "amber"),
     "full_ai": ("Полная ИИ-проверка", "Последовательная и межблочная проверка доступного текста одного PDF.", "scan", "violet"),
 }
 
@@ -44,7 +44,7 @@ def operation_catalog() -> dict[str, OperationInfo]:
     rows = {}
     for key, draft in BUILTINS.items():
         full = key == "full_ai"
-        optional = key in ("search", "summary", "consultation")
+        optional = key in ("search", "summary", "consultation", "package")
         available = not full or deepseek.live_available()
         rows[key] = OperationInfo(
             id=key, title=draft.title, formats=draft.formats,

@@ -1,4 +1,5 @@
 import re
+from collections import Counter
 from contextlib import closing
 from ctypes import c_uint
 from functools import lru_cache
@@ -34,6 +35,7 @@ class SpellingFinding(BaseModel):
     pdf_url: str
     source_quote: str | None = Field(default=None, exclude=True)
     source_line: int | None = Field(default=None, exclude=True)
+    ocr_fragment_id: str | None = Field(default=None, exclude=True)
 
 
 class SkippedPage(BaseModel):
@@ -50,6 +52,7 @@ class FileSpelling(BaseModel):
     skipped_pages: list[SkippedPage] = Field(default_factory=list)
     findings: list[SpellingFinding] = Field(default_factory=list)
     partial_pages: list[int] = Field(default_factory=list, exclude=True)
+    ocr_pages: list[int] = Field(default_factory=list, exclude=True)
     error: str | None = None
 
 
@@ -75,7 +78,7 @@ def spelling_candidates(line: str):
         yield word
 
 
-def page_findings(lines, number, pdf_url, suggest):
+def page_findings(lines, number, pdf_url, suggest, *, fragment_ids=()):
     checked = False
     findings = {}
     for line_number, line in enumerate(lines, 1):
@@ -91,6 +94,7 @@ def page_findings(lines, number, pdf_url, suggest):
             findings[original] = SpellingFinding(
                 original=original, suggestion=suggestion, quote=quote, page=number, pdf_url=f"{pdf_url}#page={number}",
                 source_quote=source_quote, source_line=line_number,
+                ocr_fragment_id=fragment_ids[line_number - 1] if fragment_ids else None,
             )
     return checked, list(findings.values())
 
@@ -167,13 +171,17 @@ def native_lines(page, raw):
     return clean, hidden_text, scan, unreliable_text
 
 
-def check_file(document, pdfium, suggest):
+def check_file(document, pdfium, suggest, *, include_ocr):
     card = document.card()
     filename = document.path.name
     if card.id.startswith("upload-"):
         filename = filename.removeprefix(card.id.removeprefix("upload-") + "_")
     result = FileSpelling(document_id=card.id, filename=filename, pdf_url=card.pdf_url)
     indexed = set(card.indexed_pages)
+    pages = document.ocr.pages if include_ocr and document.ocr else ()
+    page_counts = Counter(page.number for page in pages)
+    ocr = {page.number: [fragment for fragment in page.fragments if fragment.fragment_id.strip()]
+           for page in pages if page_counts[page.number] == 1}
     pdf_errors = (OSError, ValueError, pdfium.PdfiumError)
     try:
         before = document.path.stat()
@@ -181,16 +189,24 @@ def check_file(document, pdfium, suggest):
             result.total_pages = len(pdf)
             for index in range(len(pdf)):
                 number = index + 1
+                checked_ocr = False
                 try:
                     with closing(pdf[index]) as page:
                         lines, hidden, scan, unreliable = native_lines(page, pdfium.raw)
                     checked, findings = page_findings(lines, number, card.pdf_url, suggest)
+                    if not checked and (fragments := ocr.get(number)):
+                        checked_ocr, findings = page_findings(
+                            (fragment.text for fragment in fragments), number, card.pdf_url, suggest,
+                            fragment_ids=[fragment.fragment_id for fragment in fragments],
+                        )
+                        if checked_ocr:
+                            result.ocr_pages.append(number)
                 except pdf_errors:
                     result.skipped_pages.append(SkippedPage(page=number, state="unreadable"))
                     continue
-                if checked:
+                if checked or checked_ocr:
                     result.checked_pages += 1
-                    if hidden or unreliable:
+                    if hidden or unreliable or checked_ocr:
                         result.partial_pages.append(number)
                     result.findings.extend(findings)
                 else:
@@ -215,7 +231,7 @@ def check_file(document, pdfium, suggest):
     return result
 
 
-def check_package_spelling(documents: list[Document]) -> SpellingReport:
+def check_package_spelling(documents: list[Document], *, include_ocr=False) -> SpellingReport:
     try:
         import pypdfium2 as pdfium
 
@@ -240,7 +256,7 @@ def check_package_spelling(documents: list[Document]) -> SpellingReport:
         return candidate
 
     with PDFIUM_LOCK:
-        files = [check_file(document, pdfium, suggest) for document in documents]
+        files = [check_file(document, pdfium, suggest, include_ocr=include_ocr) for document in documents]
     if not any(file.checked_pages for file in files):
         return SpellingReport(state="unavailable", documents=files)
     partial = any(file.error or file.skipped_pages for file in files)

@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ScenarioIcon } from "./scenario-ui.jsx";
 import { readJson, sendJson } from "./ui.jsx";
+import { saveScenario } from "./dokozavr-api.js";
+import { scenarioColors } from "./scenario-icons.js";
 
 export const scenarioApi = "/api/v1/scenarios";
 
@@ -15,7 +17,56 @@ const operationDetails = {
 const wordList = (items) => items.map((item) => item.toUpperCase()).join(", ");
 const titleKey = (title) => title.trim().toLowerCase();
 const iconLabels = { search: "Поиск", summary: "Сводка", package: "Комплект", spellcheck: "Орфография", scan: "ИИ-проверка", settings: "Настройки", wand: "Мастер" };
-const colorLabels = { blue: "Синий", teal: "Бирюзовый", green: "Зелёный", amber: "Янтарный", violet: "Фиолетовый", slate: "Серый" };
+Object.assign(iconLabels, {
+  folder: "Папка", archive: "Архив", clipboard: "Планшет", checklist: "Чек-лист", pen: "Перо",
+  book: "Книга", bookmark: "Закладка", calendar: "Календарь", clock: "Часы", mail: "Письмо",
+  people: "Люди", building: "Здание", scales: "Весы", link: "Ссылка", lock: "Замок",
+  chart: "Диаграмма", table: "Таблица", globe: "Глобус", flag: "Флаг", star: "Звезда",
+  bulb: "Лампочка", code: "Код", briefcase: "Портфель", tag: "Метка",
+});
+const colorLabels = {
+  slate: "Серый", red: "Красный", orange: "Оранжевый", amber: "Янтарный", lime: "Салатовый",
+  green: "Зелёный", teal: "Бирюзовый", cyan: "Голубой", blue: "Синий", indigo: "Индиго", violet: "Фиолетовый", pink: "Розовый",
+};
+
+const scenarioTemplates = [
+  {
+    id: "blank", label: "С чистого листа", help: "Выберите операции и форматы самостоятельно.",
+    draft: { title: "", description: "", instruction: "", operations: [], formats: [], icon: "settings", color: "slate" },
+  },
+  {
+    id: "signing", label: "Проверка перед подписанием", help: "Проверка комплекта и орфографии PDF.",
+    draft: { title: "Проверка перед подписанием", description: "Проверка комплекта и орфографии проекта.",
+      instruction: "", operations: [{ id: "package" }, { id: "spelling" }], formats: ["pdf"], icon: "checklist", color: "green" },
+  },
+  {
+    id: "tasks", label: "Таблица поручений", help: "Поручения, ответственные и сроки с источниками.",
+    draft: { title: "Таблица поручений", description: "Сводка поручений, ответственных и сроков.",
+      instruction: "Таблица поручений", operations: [{ id: "summary", topics: ["obligations", "responsible", "deadlines"] }],
+      formats: ["pdf", "docx", "xlsx", "txt", "md", "png", "jpg", "jpeg"], icon: "table", color: "teal" },
+  },
+  {
+    id: "overview", label: "Основные положения", help: "Сводка назначения и ключевых положений документа.",
+    draft: { title: "Основные положения", description: "Сводка назначения и ключевых положений документа.",
+      instruction: "", operations: [{ id: "summary", topics: ["purpose", "provisions", "decisions"] }],
+      formats: ["pdf", "docx", "xlsx", "txt", "md", "png", "jpg", "jpeg"], icon: "summary", color: "blue" },
+  },
+];
+
+function templateAvailable(template, catalog) {
+  return template.draft.operations.every(({ id }) => catalog.operations.some((item) => item.id === id && item.available));
+}
+
+function makeTemplateDraft(template, catalog) {
+  const draft = template.draft;
+  const supportedFormats = new Set(catalog.operations.filter(({ id }) => draft.operations.some((op) => op.id === id))
+    .flatMap(({ formats }) => formats));
+  return { ...draft, operations: draft.operations.map((operation) => ({ ...operation,
+    ...(operation.topics && { topics: [...operation.topics] }),
+  })), formats: draft.formats.filter((format) => supportedFormats.has(format)),
+    icon: catalog.icons.includes(draft.icon) ? draft.icon : catalog.icons[0],
+    color: catalog.colors.includes(draft.color) ? draft.color : catalog.colors[0] };
+}
 
 export function scenarioChoices(catalog, custom) {
   return [
@@ -56,7 +107,7 @@ function ScenarioDetails({ scenario, catalog }) {
     ? "Требуются DeepSeek и интернет. Передача текста требует отдельного согласия."
     : operations.some(({ definition }) => definition?.ai === "optional")
       ? scenario.id === "search"
-        ? "Поиск по файлам и библиотеке работает локально. Кнопка «Искать в интернете» запрашивает подтверждение публичного вопроса."
+        ? "Поиск по файлам и библиотеке работает локально. После подтверждения публичного запроса DeepSeek сам решает, нужны ли открытые источники."
         : "Работает локально. DeepSeek и интернет нужны только для дополнения ответа с отдельного согласия."
       : "Локально, без DeepSeek и интернета.";
   const sections = ["Что нужно на входе", "Какие проверки выполняются", "Что будет на выходе"];
@@ -85,7 +136,8 @@ function ScenarioDetails({ scenario, catalog }) {
 }
 
 function ScenarioBadge({ scenario }) {
-  return <span className="scenario-choice-icon" data-color={scenario.color}><ScenarioIcon name={scenario.icon} /></span>;
+  return <span className="scenario-choice-icon" data-color={scenario.color}
+    style={{ "--scenario-color": scenarioColors[scenario.color] }}><ScenarioIcon name={scenario.icon} /></span>;
 }
 
 function ScenarioModal({ title, onClose, busy, children }) {
@@ -128,8 +180,10 @@ function ScenarioEditor({ draft, catalog, onChange }) {
       onChange={(event) => onChange({ ...draft, description: event.target.value })} /></label>
     <label>Инструкция<textarea rows={3} maxLength={1800} value={draft.instruction}
       onChange={(event) => onChange({ ...draft, instruction: event.target.value })} /></label>
-    <fieldset><legend>Проверки</legend>
-      {catalog.operations.filter(({ id }) => id !== "consultation" || draft.operations.some((item) => item.id === id))
+    <p className="scenario-editor-hint">Инструкция задаёт фокус поиска и сводки; проверки выполняют выбранные операции.</p>
+    <fieldset><legend>Операции</legend>
+      {catalog.operations.filter(({ id }) =>
+        !["consultation", "change_impact"].includes(id) || draft.operations.some((item) => item.id === id))
         .map(({ id, title, formats, available, unavailable_reason }) => {
         const operation = draft.operations.find((item) => item.id === id);
         const field = id === "summary" ? "topics" : id === "full_ai" ? "categories" : null;
@@ -152,8 +206,20 @@ function ScenarioEditor({ draft, catalog, onChange }) {
         </div>;
       })}
     </fieldset>
+    {draft.operations.length > 0 && draft.formats.length > 0 && <section className="scenario-format-preview" aria-label="Применимость операций">
+      <strong>Что будет проверено</strong>
+      <ul>{draft.formats.map((format) => {
+        const applicable = draft.operations.map(({ id }) => catalog.operations.find((item) => item.id === id))
+          .filter((item) => item?.formats.includes(format));
+        const skipped = draft.operations.map(({ id }) => catalog.operations.find((item) => item.id === id))
+          .filter((item) => item && !item.formats.includes(format));
+        return <li key={format}><b>{format.toUpperCase()}</b>: {applicable.map(({ title }) => title).join(", ") || "нет доступных операций"}.
+          {skipped.length > 0 && <> Не применяется: {skipped.map(({ title }) => title).join(", ")}.</>}</li>;
+      })}</ul>
+      <p>Операции выполняются отдельно. Для запуска каждой операции нужен документ подходящего формата. Непрочитанные части и спорные результаты требуют ручной сверки.</p>
+    </section>}
     <fieldset><legend>Форматы</legend>
-      {["pdf", "docx", "xlsx"].map((format) => {
+      {[...new Set(catalog.operations.flatMap(({ formats }) => formats))].map((format) => {
         const supported = draft.operations.map(({ id }) => catalog.operations.find((item) => item.id === id));
         const required = supported.some((item) => item.formats.length === 1 && item.formats[0] === format);
         return <label key={format}><input type="checkbox" checked={draft.formats.includes(format)}
@@ -163,20 +229,79 @@ function ScenarioEditor({ draft, catalog, onChange }) {
       })}
     </fieldset>
     <div className="scenario-editor-style">
-      <label>Иконка<select value={draft.icon} onChange={(event) => onChange({ ...draft, icon: event.target.value })}>
-        {catalog.icons.map((icon) => <option key={icon} value={icon}>{iconLabels[icon]}</option>)}
-      </select></label>
-      <label>Цвет<select value={draft.color} onChange={(event) => onChange({ ...draft, color: event.target.value })}>
-        {catalog.colors.map((color) => <option key={color} value={color}>{colorLabels[color]}</option>)}
-      </select></label>
+      <fieldset><legend>Цвет</legend>
+        <div className="scenario-color-palette">
+          {Object.entries(scenarioColors).filter(([color]) => catalog.colors.includes(color)).map(([color, hex]) => (
+            <label key={color} title={colorLabels[color]}>
+              <input type="radio" name="scenario-color" aria-label={colorLabels[color]} checked={draft.color === color}
+                onChange={() => onChange({ ...draft, color })} />
+              <span style={{ backgroundColor: hex }} aria-hidden="true" />
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset><legend>Иконка</legend>
+        <div className="scenario-icon-grid">
+          {catalog.icons.map((icon) => (
+            <label key={icon} title={iconLabels[icon] ?? icon}>
+              <input type="radio" name="scenario-icon" aria-label={iconLabels[icon] ?? icon} checked={draft.icon === icon}
+                onChange={() => onChange({ ...draft, icon })} />
+              <ScenarioBadge scenario={{ icon, color: draft.color }} />
+            </label>
+          ))}
+        </div>
+      </fieldset>
     </div>
   </>;
+}
+
+export function NewScenarioForm({ catalog, names, onSaved, onCancel }) {
+  const [draft, setDraft] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const conflict = draft && names.some((name) => titleKey(name) === titleKey(draft.title));
+  const ready = Boolean(draft && draft.title.trim() && draft.operations.length && draft.formats.length && !conflict);
+
+  async function save(event) {
+    event.preventDefault();
+    if (busy || !ready) return;
+    setBusy(true);
+    setError("");
+    try {
+      const record = await saveScenario({ ...draft, title: draft.title.trim() });
+      await onSaved(record);
+    } catch (failure) {
+      setError(failure.message);
+    } finally { setBusy(false); }
+  }
+
+  return <form className="scenario-library-form" onSubmit={save}>
+    <fieldset disabled={busy}>
+      {!draft ? <section className="scenario-template-list" aria-label="Выбор основы сценария">
+        <p>Выберите основу. После этого можно изменить название, операции и форматы.</p>
+        {scenarioTemplates.map((template) => <button key={template.id} type="button"
+          disabled={!templateAvailable(template, catalog)} onClick={() => setDraft(makeTemplateDraft(template, catalog))}>
+          <strong>{template.label}</strong><span>{template.help}</span>
+          {!templateAvailable(template, catalog) && <small>Одна из операций сейчас недоступна.</small>}
+        </button>)}
+      </section> : <ScenarioEditor draft={draft} catalog={catalog} onChange={setDraft} />}
+      {conflict && <p role="status">Сценарий с таким названием уже есть.</p>}
+    </fieldset>
+    {error && <p role="alert">{error}</p>}
+    <footer>
+      <button type="button" className="scenario-library-button" onClick={onCancel} disabled={busy}>Отмена</button>
+      {draft && <button type="submit" className="scenario-library-button primary" disabled={!ready || busy}>
+        {busy ? "Сохраняю…" : "Сохранить сценарий"}
+      </button>}
+    </footer>
+  </form>;
 }
 
 export function ScenarioLibrary({ active, catalog, custom, choices, onUse }) {
   const [section, setSection] = useState("ready");
   const [query, setQuery] = useState("");
   const [editor, setEditor] = useState(null);
+  const [creating, setCreating] = useState(false);
   const [preview, setPreview] = useState(null);
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
@@ -189,6 +314,14 @@ export function ScenarioLibrary({ active, catalog, custom, choices, onUse }) {
   const existingName = (value, except) => choices.some((item) => item.id !== except && titleKey(item.title) === titleKey(value));
   const nameConflict = preview && (existingName(title) || (preview.name_conflict && titleKey(title) === titleKey(preview.transfer.scenario.title)));
   const closeModal = () => { setEditor(null); setPreview(null); setError(""); };
+
+  function showSaved(record) {
+    custom.setData((current) => [...(current ?? []).filter(({ id }) => id !== record.id), record]);
+    setCreating(false);
+    setQuery("");
+    setSection("mine");
+    setStatus("Сценарий «" + record.title + "» сохранён.");
+  }
 
   function changeSection(next) {
     setSection(next);
@@ -247,11 +380,8 @@ export function ScenarioLibrary({ active, catalog, custom, choices, onUse }) {
       const path = preview ? "/custom/import" : editor.id ? "/custom/" + editor.id : "/custom";
       const record = await sendJson(scenarioApi + path, editor?.id ? "PUT" : "POST", preview
         ? { ...preview.transfer, scenario: { ...preview.transfer.scenario, title } } : draft);
-      custom.setData((current) => [...(current ?? []).filter(({ id }) => id !== record.id), record]);
       closeModal();
-      setQuery("");
-      setSection("mine");
-      setStatus("Сценарий «" + record.title + "» сохранён.");
+      showSaved(record);
     } catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
   }
@@ -264,6 +394,8 @@ export function ScenarioLibrary({ active, catalog, custom, choices, onUse }) {
         <button type="button" aria-pressed={section === "mine"} onClick={() => changeSection("mine")}>Мои</button>
       </nav>
       <input type="search" aria-label="Найти сценарий" placeholder="Поиск по названию" value={query} onChange={(event) => setQuery(event.target.value)} />
+      <button type="button" className="scenario-library-button primary" aria-haspopup="dialog"
+        disabled={!definitions || !custom.data || busy} onClick={() => setCreating(true)}>Создать сценарий</button>
     </div>
     <section aria-label={section === "ready" ? "Готовые сценарии" : "Мои сценарии"}>
       {section === "mine" && <div className="scenario-library-tools">
@@ -307,10 +439,14 @@ export function ScenarioLibrary({ active, catalog, custom, choices, onUse }) {
             </details>
           </div>
         </article>)}
-        {!filtered.length && (section === "ready" || custom.data) && <p>{query ? "Сценарии не найдены." : "Здесь появятся скопированные и импортированные сценарии."}</p>}
+        {!filtered.length && (section === "ready" || custom.data) && <p>{query ? "Сценарии не найдены." : "Здесь появятся ваши сценарии."}</p>}
       </div>}
       {(!definitions && !catalog.error || section === "mine" && !custom.data && !custom.error) && <p role="status">Загружаю сценарии…</p>}
     </section>
+    {active && creating && definitions && <ScenarioModal title="Создать сценарий" onClose={() => setCreating(false)}>
+      <NewScenarioForm catalog={definitions} names={choices.map(({ title }) => title)}
+        onSaved={showSaved} onCancel={() => setCreating(false)} />
+    </ScenarioModal>}
     {active && (preview || editor) && <ScenarioModal title={preview ? "Предпросмотр импорта" : editor.id ? "Настроить сценарий" : "Копия сценария"}
       busy={busy} onClose={closeModal}>
       <form className="scenario-library-form" onSubmit={save}>

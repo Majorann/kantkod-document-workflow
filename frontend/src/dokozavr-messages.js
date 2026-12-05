@@ -1,6 +1,8 @@
 import { $, el, button, fileIcon } from "./dokozavr-dom.js";
+import { attachmentUrl } from "./dokozavr-api.js";
 import { hex } from "./dokozavr-presets.js";
 import { renderResult, renderLibraryResult } from "./dokozavr-result.js";
+import { resultDraftSources } from "./document-draft-entry.js";
 
 // Optional structured output of the logic check. Only supplied relationships are drawn.
 function readLogicMap(raw) {
@@ -47,24 +49,23 @@ function logicMapView(data) {
   return box;
 }
 
-function renderMarkdown(text, registerMarkdown) {
+function renderMarkdown(text, registerMarkdown, sourceUrls) {
   const body = el('div', text, 'dokozavr-markdown');
   import('./dokozavr-markdown.jsx').then(({ mountMarkdown }) => {
     if (!body.isConnected) return;
     const log = $('log');
     const atEnd = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
-    registerMarkdown(mountMarkdown(body, text));
+    registerMarkdown(mountMarkdown(body, text, sourceUrls));
     if (atEnd) log.scrollTop = log.scrollHeight;
   }).catch(() => { body.style.whiteSpace = 'pre-wrap'; });
   return body;
 }
 
-export function createMessageView({ canUseModel, sendExcerpt, attachSearchResult }) {
+export function createMessageView({ canUseModel, sendExcerpt, attachSearchResult, openDocumentDraft }) {
   return function renderMessage(m, registerMarkdown) {
-      const markdown = (text) => renderMarkdown(text, registerMarkdown);
+      const markdown = (text, sources) => renderMarkdown(text, registerMarkdown, sources?.map(({ original_url }) => original_url));
       const node = el('div', undefined, 'bubble' + (m.role === 'assistant' ? ' reply' : ''));
       if (m.title) {
-        node.append(el('strong', m.role === 'assistant' ? m.title.replace(/^Dinocube(?= ·|$)/, 'Докозавр') : m.title));
         node.style.setProperty('--accent', hex(m.color) ? m.color : '#bcb9c9');
       }
       if (Array.isArray(m.sections) && m.sections.length) {
@@ -75,24 +76,43 @@ export function createMessageView({ canUseModel, sendExcerpt, attachSearchResult
         }
       } else if ((!m.request && m.result) || (m.generalChat && m.role === 'assistant')) {
         node.append(markdown(m.text));
+      } else if (m.pendingCheck) {
+        const status = el('span', m.text);
+        status.setAttribute('role', 'status');
+        node.append(status);
       } else if (!m.result) {
         node.append(document.createTextNode(m.text));
       }
       if (m.attachments?.length) {
         const files = el('div', undefined, 'message-attachments');
         for (const file of m.attachments) {
-          const link = el('a', undefined, 'message-file');
-          link.title = file.title;
-          link.href = file.original_url || '/workspace.html#/library';
-          link.target = '_blank'; link.rel = 'noopener';
-          link.append(fileIcon(file.format), el('span', file.title)); files.append(link);
+          const url = attachmentUrl(file);
+          const item = el(url ? 'a' : 'span', undefined, 'message-file');
+          item.title = file.title;
+          if (url) {
+            item.href = url;
+            item.target = '_blank'; item.rel = 'noopener';
+          }
+          item.append(fileIcon(file.format), el('span', file.title)); files.append(item);
         }
         node.append(files);
       }
       const map = readLogicMap(m.logicMap);
       if (map) node.append(logicMapView(map));
-      if (m.result) node.append(renderResult(m.result, m.request, m.runState, canUseModel() ? sendExcerpt : null, markdown, m.documentNames));
+      if (m.result) {
+        if (m.documentNames && m.request?.scenario_id === 'full_ai') {
+          node.append(el('strong', m.documentNames[m.request.document_ids[0]]));
+        }
+        node.append(renderResult(m.result, m.request, m.runState, canUseModel() ? sendExcerpt : null, markdown,
+          m.documentNames, m.messageId));
+      }
       if (m.libraryResult) node.append(renderLibraryResult(m.libraryResult, attachSearchResult));
+      const draftSources = resultDraftSources(m.result, m.libraryResult);
+      if (draftSources.length) {
+        const draft = button('Создать документ по источникам', () => openDocumentDraft(draftSources, draft), 'action');
+        draft.setAttribute('aria-haspopup', 'dialog');
+        node.append(draft);
+      }
       return node;
   };
 }

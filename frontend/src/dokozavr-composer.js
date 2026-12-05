@@ -1,5 +1,5 @@
 import {
-  getDocument, loadCatalog, loadCustom, loadLibrary, loadRecognition, queueRecognition,
+  getDocument, loadCatalog, loadCustom, loadLibrary, loadPdfCoverage, loadRecognition, queueRecognition,
   recognizeImageWithDeepSeek, upload,
 } from "./dokozavr-api.js";
 import { $, el, button, fileIcon, icon } from "./dokozavr-dom.js";
@@ -7,10 +7,12 @@ import { stamp, uid } from "./dokozavr-presets.js";
 import { impactRoles } from "./scenario-fields.js";
 import { approveTransfer } from "./dokozavr-transfer.js";
 import { createRequests } from "./dokozavr-requests.js";
+import { composerDraftSources, isDocumentDraftRequest, openDocumentDraft } from "./document-draft-entry.js";
+import { scenarioColors } from "./scenario-icons.js";
 
 export function createComposer({
   workflow, addMessage, latestAssistantMessage, recentChatContext, getScenarios, setScenarios, isDisconnected, isChangingRoom,
-  notice, renderRail, renderLibrary, renderThread,
+  notice, renderRail, renderLibrary, renderThread, queueChecks,
 }) {
   let selected = null;
   let documents = [], mentionIds = [], impact = {};
@@ -28,7 +30,7 @@ export function createComposer({
     spelling: ['Орфография', '', 'Проверить орфографию'],
     full_ai: ['Полная ИИ-проверка', 'Что проверить? (необязательно)', 'Проверить с DeepSeek'],
   };
-  const revisionDropZones = [impactRoles[0], impactRoles[2], impactRoles[1]];
+  const revisionDropZones = impactRoles;
   const instructionRole = impactRoles[2][0];
   const impactTime = new Intl.DateTimeFormat('ru-RU', {
     day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit',
@@ -39,6 +41,7 @@ export function createComposer({
   let catalogIssue = 'Загружаю каталог сценариев…', modelAvailable = false, modelIssue = '';
   let fullCategories = {}, selectedCategories = null;
   const recognition = new Map();
+  const pdfCoverage = new Map();
   let recognitionIssue = '', recognitionTimer, recognitionRefresh = 0, ocrInProgress = new Set();
 
   const launchChoices = () => getScenarios().filter(({ id }) => workflow.has(id) && !isDisconnected(id));
@@ -90,7 +93,6 @@ export function createComposer({
           min_documents: 1, max_documents: documentLimit,
         };
       })];
-      const colors = { blue: '#8295ac', teal: '#7e9e9b', green: '#8fae8c', amber: '#ad987d', violet: '#968baa' };
       const icons = { search: 'search', summary: 'logic', package: 'links', spellcheck: 'spell', scan: 'all' };
       workflow.clear();
       const known = entries.map((entry) => {
@@ -98,9 +100,12 @@ export function createComposer({
         workflow.set(id, entry);
         return {
           id, name: modes[id]?.[0] || draft.title,
-          description: id === 'search' ? 'Поиск по прикреплённым файлам, библиотеке или открытым интернет-источникам.' : draft.description,
+          description: id === 'search' ? 'Поиск по прикреплённым файлам, библиотеке или открытым интернет-источникам.'
+            : id === 'full_ai' ? 'Проверяет один или несколько PDF. Для каждого файла выводится отдельный результат.'
+            : draft.description,
           prompt: draft.instruction,
-          outputFormat: '', color: colors[draft.color] || '#a4a7b2', icon: icons[draft.icon] || 'custom',
+          outputFormat: '', color: scenarioColors[draft.color] || scenarioColors.slate,
+          icon: modes[id] ? icons[draft.icon] || 'custom' : 'scenario-' + draft.icon,
           isBuiltIn: Boolean(modes[id]), createdAt: stamp(), updatedAt: stamp(), jurisdiction: '', sources: '',
         };
       });
@@ -117,6 +122,8 @@ export function createComposer({
 
   function inputIssue(showMissing = true) {
     const id = currentId();
+    const text = editorInput.hidden ? '' : editorInput.value.trim();
+    if (isDocumentDraftRequest(text)) return '';
     if (id === 'chat') {
       if (documents.length) return 'Уберите прикрепления или выберите поиск по документам.';
       if (!modelAvailable) return modelIssue || 'Чат с DeepSeek недоступен.';
@@ -125,7 +132,6 @@ export function createComposer({
     const spec = workflow.get(id);
     if (!spec) return catalogIssue;
     if (!spec.available) return spec.unavailable_reasons.join(' ') || 'Сценарий недоступен.';
-    const text = editorInput.hidden ? '' : editorInput.value.trim();
     if (id === 'full_ai' && selectedCategories?.length === 0) return 'Отметьте хотя бы одну проверку PDF.';
     if (id === 'search' && !text) return showMissing ? 'Введите номер документа или вопрос.' : '';
     if (id === 'search' && !documents.length && text.length > 400) return 'Для поиска по библиотеке сократите запрос до 400 символов.';
@@ -146,7 +152,7 @@ export function createComposer({
     }
     for (const operation of spec.operations) {
       const count = eligible.filter(({ format }) => operation.formats.includes(format)).length;
-      if (count > operation.max_documents) return 'Оставьте один PDF для этого сценария.';
+      if (id !== 'full_ai' && count > operation.max_documents) return 'Оставьте один PDF для этого сценария.';
       if (count < operation.min_documents && id !== 'search') return 'Для «' + operation.title + '» нужны ' + formatsLabel(operation.formats) + '.';
     }
     return '';
@@ -157,6 +163,10 @@ export function createComposer({
     editorInput.style.height = 'auto';
     if (!editorInput.hidden) editorInput.style.height = Math.min(120, editorInput.scrollHeight) + 'px';
     const issue = inputIssue();
+    const action = !editorInput.hidden && isDocumentDraftRequest(editorInput.value)
+      ? 'Открыть создание документа' : $('send').dataset.scenarioAction || 'Отправить';
+    $('send').setAttribute('aria-label', action);
+    $('send').title = action;
     $('scenario-issue').textContent = phase || (busy ? '' : inputIssue(currentId() !== 'search'));
     $('scenario-progress').hidden = !(busy || loading);
     $('send').disabled = loading || busy || Boolean(issue);
@@ -167,12 +177,7 @@ export function createComposer({
   function renderOptions() {
     const container = $('scenario-options');
     container.replaceChildren();
-    if (currentId() === 'search' && workflow.has('search')) {
-      const web = button('Искать в интернете', runWebSearch, 'web-search-action');
-      web.disabled = busy || loading || !modelAvailable;
-      if (!modelAvailable) web.title = modelIssue || 'Веб-поиск DeepSeek недоступен.';
-      container.append(web);
-    } else if (currentId() === 'summary') {
+    if (currentId() === 'summary') {
       const formats = el('div', undefined, 'summary-formats');
       formats.setAttribute('role', 'group');
       formats.setAttribute('aria-label', 'Формат сводки');
@@ -319,8 +324,7 @@ export function createComposer({
     editorInput.placeholder = label;
     editorInput.setAttribute('aria-label', label || 'Сообщение');
     $('send').replaceChildren(icon(action === 'Найти' ? 'search' : 'up'));
-    $('send').setAttribute('aria-label', action);
-    $('send').title = action;
+    $('send').dataset.scenarioAction = action;
     const attachLabel = spec?.draft.formats.length === 1 ? 'Прикрепить PDF' : 'Прикрепить';
     $('attach').setAttribute('aria-label', attachLabel);
     $('attach').title = attachLabel;
@@ -410,6 +414,7 @@ export function createComposer({
 
   function removeAttachment(id) {
     documents = documents.filter((item) => item.id !== id);
+    pdfCoverage.delete(id);
     mentionIds = mentionIds.filter((value) => value !== id);
     impact = Object.fromEntries(Object.entries(impact).map(([role, files]) => [role, files.filter((doc) => doc.id !== id)]));
     renderChips();
@@ -428,8 +433,8 @@ export function createComposer({
   async function refreshRecognition() {
     clearTimeout(recognitionTimer);
     const refresh = ++recognitionRefresh;
-    const ids = documents.filter(({ format }) => format === 'pdf').map(({ id }) => id);
-    if (!ids.length) {
+    const pdfs = documents.filter(({ format }) => format === 'pdf');
+    if (!pdfs.length) {
       ocrInProgress.clear();
       return;
     }
@@ -438,18 +443,33 @@ export function createComposer({
       if (refresh !== recognitionRefresh) return;
       recognitionIssue = '';
       const cards = new Map(libraryCards.map((doc) => [doc.id, doc]));
-      const active = ids.filter((id) => id === status.active_id || status.queued_ids.includes(id));
-      ocrInProgress = new Set(active);
-      for (const id of ids) {
+      ocrInProgress = new Set([status.active_id, ...status.queued_ids].filter(Boolean));
+      for (const { id } of pdfs) {
         const card = cards.get(id);
         const reason = status.errors[id];
-        const recognized = card?.indexed_pages.length;
-        recognition.set(id, id === status.active_id ? 'Распознаю PDF…' : active.includes(id) ? 'В очереди на OCR'
+        recognition.set(id, id === status.active_id ? 'Распознаю PDF…' : ocrInProgress.has(id) ? 'В очереди на OCR'
           : reason ? 'Ошибка OCR · ' + reason
-          : card?.ocr_status === 'indexed' ? 'OCR · страниц с текстом: ' + recognized + ' из ' + card.ocr_processed_pages + ' обработанных'
+          : card?.ocr_status === 'indexed' ? 'OCR · страниц с текстом: ' + card.indexed_pages.length
           : card?.ocr_status === 'no_text' ? 'OCR не нашёл текст' : 'OCR ещё не выполнен');
       }
-      if (active.length) recognitionTimer = setTimeout(refreshRecognition, 1500);
+      renderFiles();
+      const coverages = await Promise.all(pdfs.map(async ({ id, version }) => {
+        const card = cards.get(id);
+        if (ocrInProgress.has(id) || status.errors[id] || !card || card.ocr_status === 'not_indexed') return null;
+        const signature = [version, card.ocr_status, ...card.indexed_pages].join(':');
+        const previous = pdfCoverage.get(id);
+        if (previous?.signature === signature) return previous;
+        const coverage = await loadPdfCoverage(id).catch(() => null);
+        return coverage?.total_pages > 0 ? { id, signature, coverage } : null;
+      }));
+      if (refresh !== recognitionRefresh) return;
+      for (const entry of coverages.filter(Boolean)) {
+        const { id, coverage: { total_pages: total, missing_pages: missing } } = entry;
+        pdfCoverage.set(id, entry);
+        recognition.set(id, 'OCR · страниц с текстом: ' + (total - missing.length) + ' из ' + total
+          + (missing.length ? ' · неполный OCR' : ''));
+      }
+      if (pdfs.some(({ id }) => ocrInProgress.has(id))) recognitionTimer = setTimeout(refreshRecognition, 1500);
     } catch {
       if (refresh !== recognitionRefresh) return;
       recognitionIssue = 'Состояние OCR недоступно';
@@ -505,6 +525,12 @@ export function createComposer({
         if (token.start != null) editorInput.setRangeText('', token.start, token.end, 'end');
         selectScenario('chat');
         focusComposer();
+      }));
+    }
+    if (isScenario && ('создать документ'.includes(query) || 'docx'.startsWith(query))) {
+      picker.append(button('Создать документ', () => {
+        if (token.start != null) editorInput.setRangeText('', token.start, token.end, 'end');
+        createDocument(trigger ?? editorInput);
       }));
     }
     const options = isScenario
@@ -788,13 +814,13 @@ export function createComposer({
 
   const canUseModel = () => modelAvailable;
   const isBusy = () => busy || loading;
-  const { run, runWebSearch, sendExcerpt, stopOcrWait } = createRequests({
+  const { run: runScenarioRequest, sendExcerpt, stopOcrWait } = createRequests({
     addMessage, latestAssistantMessage, recentChatContext, accepts, canUseModel, currentId, currentScenario, documentLabel, editorInput, hidePicker,
-    inputIssue, isUnavailable: () => isBusy() || isChangingRoom(), notice, refreshRecognition, roleFiles, scope, showOcr, workflow,
+    inputIssue, isUnavailable: () => isBusy() || isChangingRoom(), notice, refreshRecognition, roleFiles, scope, showOcr, workflow, queueChecks,
     setOcrWaiting: (waiting) => { $('stop-ocr-wait').hidden = !waiting; },
     readComposer: () => ({ documents, mentionIds, summaryFormat, selectedCategories, fullCategories }),
     replaceDocuments: (fresh) => { documents = fresh; },
-    clearAttachments: () => { documents = []; mentionIds = []; impact = {}; pendingInstructions = []; attachmentIssues = []; renderChips(); },
+    clearAttachments: () => { documents = []; mentionIds = []; impact = {}; pendingInstructions = []; attachmentIssues = []; pdfCoverage.clear(); renderChips(); },
     setBusy(value) {
       busy = value;
       if (!busy) phase = '';
@@ -807,10 +833,29 @@ export function createComposer({
   });
   $('stop-ocr-wait').onclick = stopOcrWait;
 
+  function createDocument(trigger = editorInput) {
+    if (loading || isChangingRoom()) return;
+    const brief = editorInput.hidden ? '' : editorInput.value.trim();
+    const previous = latestAssistantMessage();
+    const sources = composerDraftSources(scope(), mentionIds, brief, previous?.result, previous?.libraryResult);
+    hidePicker();
+    openDocumentDraft(sources, trigger, brief);
+  }
+
+  function run() {
+    const brief = editorInput.hidden ? '' : editorInput.value.trim();
+    if (!isBusy() && isDocumentDraftRequest(brief)) {
+      createDocument();
+      return;
+    }
+    return runScenarioRequest();
+  }
+
   function readDraft() {
     return { text: editorInput.value, documents, mentionIds, impact, pendingInstructions, selected, summaryFormat, attachmentIssues, selectedCategories };
   }
   function restoreDraft(saved) {
+    pdfCoverage.clear();
     editorInput.value = saved?.text || '';
     documents = saved?.documents ?? [];
     mentionIds = saved?.mentionIds ?? [];
@@ -824,7 +869,7 @@ export function createComposer({
     selected = isDisconnected(restored) ? null : restored || null;
   }
   return {
-    attachSearchResult, canUseModel, isBusy, launchChoices, loadWorkflow, readDraft, refreshRecognition,
+    attachSearchResult, canUseModel, createDocument, isBusy, launchChoices, loadWorkflow, readDraft, refreshRecognition,
     scenarioLabel: (id) => modes[id]?.[0],
     renderChips, restoreDraft, selectScenario, sendExcerpt,
     selected: () => selected,

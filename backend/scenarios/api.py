@@ -13,9 +13,11 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import deepseek
 from ..core.library import read_selected_library
+from ..core.pdf_review import PdfReviewPage, PdfReviewRequest, review_page
 from ..core.uploads import staged_upload
 from . import storage
 from .catalog import BUILTINS, CATEGORIES, MODEL_REASON, TOPICS, catalog, operation_catalog
+from .document_drafts import draft_router
 from .documents import Selected, attachment_directory, attachment_paths, select
 from .handlers import MODEL_ERRORS
 from .jobs import Jobs
@@ -243,6 +245,27 @@ def create_router(upload_pdf):
             headers={"X-Content-Type-Options": "nosniff"},
         )
 
+    @api.post("/documents/{document_id}/pdf-review")
+    def pdf_review(document_id: DocumentId, request: PdfReviewRequest, response: Response,
+                   version: Version | None = None) -> PdfReviewPage:
+        doc = resolve([document_id], [document_id])[0]
+        if not doc.pdf:
+            raise HTTPException(415, "Сверка страницы доступна для PDF.")
+        if not doc.card.version:
+            raise HTTPException(503, "Оригинал недоступен.")
+        if version and version != doc.card.version:
+            raise HTTPException(409, "Версия оригинала изменилась. Выполните проверку заново.")
+        try:
+            preview = review_page(doc.pdf, doc.card.version, request)
+        except IndexError as error:
+            raise HTTPException(404, str(error)) from None
+        except (OSError, ValueError, RuntimeError):
+            raise HTTPException(503, "Не удалось открыть страницу для сверки.") from None
+        if not doc.unchanged():
+            raise HTTPException(409, "Версия оригинала изменилась. Выполните проверку заново.")
+        response.headers["Cache-Control"] = "no-store"
+        return preview
+
     @api.post("/runs", status_code=202)
     def start(request: RunRequest, response: Response) -> Run:
         attached, mentioned, query = scope(request)
@@ -373,4 +396,5 @@ def create_router(upload_pdf):
             return WizardResult(state="invalid_response", reason="Черновик содержит недоступные операции или неверные параметры.")
         return WizardResult(state="draft", draft=draft)
 
+    api.include_router(draft_router(resolve))
     return api

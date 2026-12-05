@@ -1,23 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 
-import { libraryUrl, readJson, sendJson } from "./http.js";
+import { readJson } from "./http.js";
 
 export { libraryUrl, readJson, searchLibrary, sendJson } from "./http.js";
-
-export function pdfLabel(title) {
-  return /\.pdf$/i.test(title) ? title : `${title}.pdf`;
-}
-
-export function uploadPdf(file, caseId) {
-  if (!/\.pdf$/i.test(file.name)) throw new Error("Выберите PDF-файл.");
-  const query = new URLSearchParams({ filename: file.name });
-  if (caseId) query.set("case_id", caseId);
-  return readJson(`${libraryUrl}?${query}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/pdf" },
-    body: file,
-  });
-}
 
 export function useResource(path, revision) {
   const [data, setData] = useState(null);
@@ -48,78 +33,11 @@ export function useResource(path, revision) {
   return { data: dataRevision === revision ? data : null, setData, error, retry };
 }
 
-export function DocumentDate({ date }) {
-  if (!date) return <span aria-label="Дата не указана">—</span>;
-  return <time dateTime={date}>{date.split("-").reverse().join(".")}</time>;
-}
-
-export function searchUrl(threadId, section = "search") {
-  const base = `#/${section}`;
-  return threadId ? `${base}/${encodeURIComponent(threadId)}` : base;
-}
-
-export function documentUrl(id, chatId) {
-  const base = `#/documents/${encodeURIComponent(id)}`;
-  return chatId ? `${base}/${encodeURIComponent(chatId)}` : base;
-}
-
-export function inventoryUrl(caseId, documentId) {
-  const base = "#/cases";
-  if (!caseId) return base;
-  const selectedCase = `${base}/${encodeURIComponent(caseId)}`;
-  return documentId ? `${selectedCase}/${encodeURIComponent(documentId)}` : selectedCase;
-}
-
-export function pdfPage(excerpt) {
-  return `${excerpt.pdf_url.split("#")[0]}#page=${excerpt.page}`;
-}
-
-export function PdfLink({ href, children, className = "" }) {
-  return <a className={className} href={href} target="_blank" rel="noreferrer">{children}</a>;
-}
-
-export function SourceLink({ source, children, showPage }) {
-  return (
-    <a className="button secondary" href={pdfPage(source)} target="_blank" rel="noreferrer"
-      onClick={(event) => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        if (showPage?.(source)) event.preventDefault();
-      }}>
-      {children}
-    </a>
-  );
-}
-
 export function RequestError({ message, retry }) {
   return (
     <div className="request-error" role="alert">
       <p>{message}</p>
       {retry && <button className="button secondary" type="button" onClick={retry}>Повторить</button>}
-    </div>
-  );
-}
-
-export function Answer({ result, showPage, showDocumentTitle = false }) {
-  if (!result.answer && !result.evidence.length) {
-    return <p className="muted" role="status">{result.message}</p>;
-  }
-
-  return (
-    <div className="answer-block" aria-live="polite">
-      {result.answer ? (
-        <p className="answer">{result.answer}</p>
-      ) : (
-        <p className="muted">{result.message}</p>
-      )}
-      {result.evidence.map((excerpt) => (
-        <div className="source" key={excerpt.fragment_id}>
-          <div className="source-label">
-            {showDocumentTitle ? `${excerpt.title} · ` : "Выдержка · "}стр. {excerpt.page}
-          </div>
-          <blockquote>{excerpt.quote}</blockquote>
-          <SourceLink source={excerpt} showPage={showPage}>Показать стр. {excerpt.page}</SourceLink>
-        </div>
-      ))}
     </div>
   );
 }

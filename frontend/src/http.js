@@ -8,7 +8,9 @@ export async function readJson(path, options) {
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.detail === "string" ? body.detail : unavailable);
+    throw Object.assign(new Error(typeof body?.detail === "string" ? body.detail : unavailable), {
+      status: response.status,
+    });
   }
   return response.json().catch(() => {
     throw new Error(unavailable);
@@ -24,11 +26,11 @@ export function sendJson(path, method, body, signal) {
   });
 }
 
-export function searchLibrary(question, allowModel, documentId) {
+export function searchLibrary(question, allowModel, documentId, signal) {
   const bareNumber = question.length < 400 && /^\d[\p{L}\d/-]*$/u.test(question) && !/^\d{4}-\d{2}-\d{2}$/.test(question);
   return sendJson(`${libraryUrl}/search`, "POST", {
     question: bareNumber ? `№${question}` : question,
     allow_model: allowModel,
     document_id: documentId,
-  });
+  }, signal);
 }
