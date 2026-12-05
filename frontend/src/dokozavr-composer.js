@@ -9,7 +9,7 @@ import { approveTransfer } from "./dokozavr-transfer.js";
 import { createRequests } from "./dokozavr-requests.js";
 
 export function createComposer({
-  workflow, addMessage, recentChatContext, getScenarios, setScenarios, isDisconnected, isChangingRoom,
+  workflow, addMessage, latestAssistantMessage, recentChatContext, getScenarios, setScenarios, isDisconnected, isChangingRoom,
   notice, renderRail, renderLibrary, renderThread,
 }) {
   let selected = null;
@@ -38,7 +38,9 @@ export function createComposer({
   let pickerMode = null, summaryFormat = 'overview', attachmentIssues = [], fileSelection = {};
   let pendingInstructions = [];
   let catalogIssue = 'Загружаю каталог сценариев…', modelAvailable = false, modelIssue = '';
-  let recognition = new Map(), recognitionIssue = '', recognitionTimer;
+  let fullCategories = {}, selectedCategories = null;
+  const recognition = new Map();
+  let recognitionIssue = '', recognitionTimer, recognitionRefresh = 0, ocrInProgress = new Set();
 
   const launchChoices = () => getScenarios().filter(({ id }) => workflow.has(id) && !isDisconnected(id));
   const currentId = () => selected === 'chat' || workflow.has(selected) ? selected : 'search';
@@ -77,6 +79,7 @@ export function createComposer({
         loadCustom().catch((error) => { notice(error.message); return []; }),
       ]);
       const definitions = new Map(catalog.operations.map((entry) => [entry.id, entry]));
+      fullCategories = catalog.categories || {};
       modelAvailable = catalog.wizard === 'available';
       modelIssue = catalog.wizard_unavailable_reason;
       const entries = [...catalog.builtins, ...custom.map(({ id, ...draft }) => {
@@ -122,6 +125,7 @@ export function createComposer({
     if (!spec) return catalogIssue;
     if (!spec.available) return spec.unavailable_reasons.join(' ') || 'Сценарий недоступен.';
     const text = editorInput.hidden ? '' : editorInput.value.trim();
+    if (id === 'full_ai' && selectedCategories?.length === 0) return 'Отметьте хотя бы одну проверку PDF.';
     if (id === 'search' && !text) return showMissing ? 'Введите номер документа или вопрос.' : '';
     if (id === 'search' && !documents.length && text.length > 400) return 'Для поиска по библиотеке сократите запрос до 400 символов.';
     if (id === 'consultation' && !documents.length && !modelAvailable) return modelIssue || 'Веб-поиск DeepSeek недоступен.';
@@ -132,14 +136,17 @@ export function createComposer({
     const eligible = scope().filter(accepts);
     if (id === 'change_impact') {
       const roles = roleValues();
-      if (!impactRoles.every(([role]) => roleFiles(role).length)
-        || !roles.every((value) => eligible.some(({ id }) => id === value))) {
-        return showMissing ? 'Добавьте обе редакции и хотя бы одну связанную инструкцию.' : '';
+      const missing = impactRoles.filter(([role]) => !roleFiles(role).length).map(([, title]) => title.toLowerCase());
+      if (missing.length) return showMissing ? 'Добавьте для сверки: ' + missing.join(', ') + '.' : '';
+      if (!roles.every((value) => eligible.some(({ id }) => id === value))) {
+        return 'Для каждой роли выберите поддерживаемый PDF или DOCX.';
       }
       return '';
     }
     if (!(id === 'search' && !documents.length) && eligible.length < spec.min_documents) {
-      return showMissing ? 'Прикрепите ' + formatsLabel(spec.draft.formats) + ' для этого сценария.' : '';
+      const missing = spec.min_documents - eligible.length;
+      const label = spec.draft.formats.length === 1 ? 'Добавьте PDF' : 'Добавьте файл';
+      return showMissing ? label + (missing > 1 ? ' · осталось ' + missing : '') + '.' : '';
     }
     for (const operation of spec.operations) {
       const count = eligible.filter(({ format }) => operation.formats.includes(format)).length;
@@ -154,7 +161,8 @@ export function createComposer({
     editorInput.style.height = 'auto';
     if (!editorInput.hidden) editorInput.style.height = Math.min(120, editorInput.scrollHeight) + 'px';
     const issue = inputIssue();
-    $('scenario-issue').textContent = phase || inputIssue(false);
+    $('scenario-issue').textContent = phase || inputIssue(currentId() !== 'search');
+    $('scenario-progress').hidden = !(busy || loading);
     $('send').disabled = loading || busy || Boolean(issue);
     $('attach').disabled = loading || busy || !workflow.has(currentId());
     $('quick-scenario').disabled = loading || busy;
@@ -179,6 +187,29 @@ export function createComposer({
       container.append(formats);
     } else if (currentId() === 'change_impact') {
       container.append(renderImpactTimeline());
+    } else if (currentId() === 'full_ai' && Object.keys(fullCategories).length) {
+      const categories = el('details', undefined, 'full-ai-categories');
+      const heading = el('summary', 'Категории проверки');
+      categories.append(heading);
+      const chosen = new Set(selectedCategories ?? Object.keys(fullCategories));
+      for (const [id, title] of Object.entries(fullCategories)) {
+        const label = el('label', title);
+        const input = el('input');
+        input.type = 'checkbox';
+        input.checked = chosen.has(id);
+        input.disabled = busy || loading;
+        input.onchange = () => {
+          if (input.checked) chosen.add(id);
+          else chosen.delete(id);
+          selectedCategories = [...chosen];
+          heading.textContent = 'Категории проверки · ' + chosen.size;
+          sizeInput();
+        };
+        label.prepend(input);
+        categories.append(label);
+      }
+      heading.textContent = 'Категории проверки · ' + chosen.size;
+      container.append(categories);
     }
   }
 
@@ -321,6 +352,11 @@ export function createComposer({
       row.append(fileIcon(doc.format), title);
       const status = fileStatus(doc, id);
       if (status) row.append(el('small', status));
+      if (ocrInProgress.has(doc.id) && accepts(doc)) {
+        const progress = el('progress', undefined, 'file-ocr-progress');
+        progress.setAttribute('aria-label', 'Распознавание · ' + name);
+        row.append(progress);
+      }
       if (preview && accepts(doc) && modelAvailable && ['empty', 'failed'].includes(doc.image_ocr.state)) {
         const recognize = button('Распознать через DeepSeek', () => recognizeImage(doc), 'image-ocr-action');
         recognize.disabled = busy || loading;
@@ -346,9 +382,9 @@ export function createComposer({
       const engine = doc.image_ocr.engine === 'deepseek' ? 'DeepSeek' : 'Windows';
       return doc.image_ocr.reason || 'Распознано · ' + engine;
     }
-    return doc.reason || (doc.format === 'pdf' && ['package', 'change_impact'].includes(scenarioId)
-      ? recognition.get(doc.id) || recognitionIssue || 'Уточняю состояние OCR…'
-      : mentionIds.length && !mentionIds.includes(doc.id) ? 'Вне области запуска' : '');
+    if (mentionIds.length && !mentionIds.includes(doc.id)) return 'Вне области запуска';
+    if (doc.format === 'pdf') return recognition.get(doc.id) || doc.reason || recognitionIssue;
+    return doc.reason || '';
   }
 
   async function recognizeImage(doc) {
@@ -379,15 +415,31 @@ export function createComposer({
     renderChips();
   }
 
+  function showOcr(status) {
+    ocrInProgress = new Set([status.active_id, ...status.queued_ids]);
+    for (const { id, format } of documents) {
+      if (format !== 'pdf') continue;
+      if (id === status.active_id) recognition.set(id, 'Распознаю страницы…');
+      else if (ocrInProgress.has(id)) recognition.set(id, 'В очереди на распознавание');
+    }
+    renderFiles();
+  }
+
   async function refreshRecognition() {
     clearTimeout(recognitionTimer);
+    const refresh = ++recognitionRefresh;
     const ids = documents.filter(({ format }) => format === 'pdf').map(({ id }) => id);
-    if (!ids.length || !['package', 'change_impact'].includes(currentId())) return;
+    if (!ids.length) {
+      ocrInProgress.clear();
+      return;
+    }
     try {
       const [libraryCards, status] = await Promise.all([loadLibrary(), loadRecognition()]);
+      if (refresh !== recognitionRefresh) return;
       recognitionIssue = '';
       const cards = new Map(libraryCards.map((doc) => [doc.id, doc]));
       const active = ids.filter((id) => id === status.active_id || status.queued_ids.includes(id));
+      ocrInProgress = new Set(active);
       for (const id of ids) {
         const card = cards.get(id);
         const reason = status.errors[id];
@@ -399,6 +451,7 @@ export function createComposer({
       }
       if (active.length) recognitionTimer = setTimeout(refreshRecognition, 1500);
     } catch {
+      if (refresh !== recognitionRefresh) return;
       recognitionIssue = 'Состояние OCR недоступно';
     }
     renderFiles();
@@ -497,6 +550,10 @@ export function createComposer({
     try {
       for (const task of tasks.slice(0, available)) {
         try {
+          if (task.name) {
+            phase = 'Прикрепляю «' + task.name + '»…';
+            sizeInput();
+          }
           const doc = await task.load();
           documents = [...documents.filter(({ id }) => id !== doc.id), doc];
           if (task.role) setImpactRole(task.role, doc.id, addedAt, task.field);
@@ -733,10 +790,11 @@ export function createComposer({
 
   const canUseModel = () => modelAvailable;
   const isBusy = () => busy || loading;
-  const { run, sendExcerpt } = createRequests({
-    addMessage, recentChatContext, accepts, canUseModel, currentId, currentScenario, documentLabel, editorInput, hidePicker,
-    inputIssue, isUnavailable: () => isBusy() || isChangingRoom(), notice, refreshRecognition, roleFiles, scope, workflow,
-    readComposer: () => ({ documents, mentionIds, summaryFormat }),
+  const { run, sendExcerpt, stopOcrWait } = createRequests({
+    addMessage, latestAssistantMessage, recentChatContext, accepts, canUseModel, currentId, currentScenario, documentLabel, editorInput, hidePicker,
+    inputIssue, isUnavailable: () => isBusy() || isChangingRoom(), notice, refreshRecognition, roleFiles, scope, showOcr, workflow,
+    setOcrWaiting: (waiting) => { $('stop-ocr-wait').hidden = !waiting; },
+    readComposer: () => ({ documents, mentionIds, summaryFormat, selectedCategories, fullCategories }),
     replaceDocuments: (fresh) => { documents = fresh; },
     setBusy(value) {
       busy = value;
@@ -748,8 +806,10 @@ export function createComposer({
       sizeInput();
     },
   });
+  $('stop-ocr-wait').onclick = stopOcrWait;
+
   function readDraft() {
-    return { text: editorInput.value, documents, mentionIds, impact, pendingInstructions, selected, summaryFormat, attachmentIssues };
+    return { text: editorInput.value, documents, mentionIds, impact, pendingInstructions, selected, summaryFormat, attachmentIssues, selectedCategories };
   }
   function restoreDraft(saved) {
     editorInput.value = saved?.text || '';
@@ -759,6 +819,7 @@ export function createComposer({
     pendingInstructions = saved?.pendingInstructions ?? [];
     summaryFormat = saved?.summaryFormat || 'overview';
     attachmentIssues = saved?.attachmentIssues || [];
+    selectedCategories = saved?.selectedCategories ?? null;
     hidePicker();
     selected = isDisconnected(saved?.selected) ? null : saved?.selected || null;
   }

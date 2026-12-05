@@ -61,9 +61,10 @@ class SpellingReport(BaseModel):
 
 @lru_cache(maxsize=1)
 def russian_dictionary():
+    from pymorphy3 import MorphAnalyzer
     from spellchecker import SpellChecker
 
-    return SpellChecker(language="ru", distance=1)
+    return SpellChecker(language="ru", distance=1), MorphAnalyzer(lang="ru")
 
 
 def spelling_candidates(line: str):
@@ -218,7 +219,7 @@ def check_package_spelling(documents: list[Document]) -> SpellingReport:
     try:
         import pypdfium2 as pdfium
 
-        dictionary = russian_dictionary()
+        dictionary, morphology = russian_dictionary()
     except (ImportError, OSError, ValueError):
         return SpellingReport(
             state="unavailable", documents=[],
@@ -227,14 +228,16 @@ def check_package_spelling(documents: list[Document]) -> SpellingReport:
 
     @lru_cache(maxsize=4096)
     def suggest(word):
-        if word in dictionary:
+        if word in dictionary or morphology.word_is_known(word):
             return None
-        candidates = dictionary.candidates(word)
-        if candidates and len(candidates) == 1:
-            candidate = next(iter(candidates))
-            if dictionary[candidate] >= 10:
-                return candidate
-        return None
+        candidate = None
+        for variant in dictionary.edit_distance_1(word):
+            if not morphology.word_is_known(variant):
+                continue
+            if candidate is not None:
+                return None
+            candidate = variant
+        return candidate
 
     with PDFIUM_LOCK:
         files = [check_file(document, pdfium, suggest) for document in documents]

@@ -10,7 +10,7 @@ export const loadCatalog = () => readJson(`${api}/catalog`);
 export const loadCustom = () => readJson(api + "/custom");
 export const saveScenario = (draft) => sendJson(api + "/custom", "POST", draft);
 export const updateScenario = (id, draft) => sendJson(`${api}/custom/${encodeURIComponent(id)}`, "PUT", draft);
-export const loadRecognition = () => readJson(libraryUrl + "/ocr");
+export const loadRecognition = (signal) => readJson(libraryUrl + "/ocr", { signal });
 export const loadLibrary = () => readJson(libraryUrl);
 export const getDocument = (id) => readJson(`${api}/documents/${encodeURIComponent(id)}`);
 export const recognizeImageWithDeepSeek = ({ id, version }) => sendJson(
@@ -27,15 +27,15 @@ export async function freshDocuments(ids) {
   return sendJson(`${api}/attachments`, "POST", { document_ids: ids });
 }
 
-export async function waitForRecognition(ids, onWait) {
+export async function waitForRecognition(ids, onWait, signal) {
   if (!ids.length) return;
-  for (let attempt = 0; attempt < 120; attempt += 1) {
-    const status = await loadRecognition();
+  while (true) {
+    signal.throwIfAborted();
+    const status = await loadRecognition(signal);
     if (!ids.some((id) => id === status.active_id || status.queued_ids.includes(id))) return;
-    onWait();
+    onWait(status);
     await new Promise((resolve) => setTimeout(resolve, 1200));
   }
-  throw new Error("Распознавание PDF ещё идёт. Повторите запрос после его завершения.");
 }
 
 export async function runScenario(body, onProgress) {

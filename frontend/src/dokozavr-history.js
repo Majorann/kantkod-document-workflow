@@ -166,6 +166,14 @@ export function createChatHistory({
     }
     if ($('history').classList.contains('open')) renderRooms();
   });
+  function latestAssistantMessage() {
+    let latest;
+    for (const message of entries.values()) {
+      if (message.room === room && message.role === 'assistant' && (!latest || message.at >= latest.at)) latest = message;
+    }
+    return latest;
+  }
+
   function recentChatContext() {
     return [...entries.values()]
       .filter((message) => message.room === room && message.generalChat && message.text.length <= 4000)
@@ -173,5 +181,5 @@ export function createChatHistory({
       .map(({ role, text }) => ({ role, content: text }));
   }
 
-  return { addMessage, renderThread, toggleHistory, isChangingRoom: () => clearingChat, recentChatContext };
+  return { addMessage, renderThread, toggleHistory, isChangingRoom: () => clearingChat, latestAssistantMessage, recentChatContext };
 }

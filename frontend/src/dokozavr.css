@@ -261,3 +261,13 @@
   border-radius: 20px;
   color: #cfccd8;
 }
+
+.scenario-progress { display: flex; align-items: center; gap: .5rem; }
+#scenario-progress, .file-ocr-progress { inline-size: 4rem; block-size: .45rem; accent-color: #b4a1dd; }
+
+.full-ai-categories { padding-block: .4rem; }
+.full-ai-categories summary { cursor: pointer; }
+.full-ai-categories label { display: flex; align-items: start; gap: .55rem; margin-block: .35rem; }
+
+#composer #stop-ocr-wait { width: auto; height: auto; padding: .2rem .5rem; border-radius: .4rem; }
+#composer #stop-ocr-wait[hidden] { display: none; }

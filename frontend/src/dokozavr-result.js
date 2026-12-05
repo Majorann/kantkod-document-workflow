@@ -163,7 +163,13 @@ export function renderResult(result, request, runState, sendExcerpt, markdown, s
   const rows = findings.filter(({ operation }) => !["package", "change_impact"].includes(operation));
   const rendered = new Set();
   for (const row of rows) {
-    if (row.code === "ai_task_table") {
+    if (row.code === "verified_reply_deadline") {
+      const items = references(row);
+      items.forEach((source) => rendered.add(source.id));
+      if (items.length) area.append(listOfSources(items));
+      continue;
+    }
+    if (["ai_task_table", "local_task_table"].includes(row.code)) {
       area.append(markdown(row.detail));
     } else if (row.detail || urgent.has(row.status) || row.status === "potential" || row.status === "confirmed") {
       area.append(element("p", findingLabel(row) + " · " + row.title, "finding-status"));

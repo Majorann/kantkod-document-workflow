@@ -23,6 +23,9 @@ REGISTRATION = (
     r"(?:\s+(?:(?:первичного|такого)\s+)?обращения)?"
 )
 NUMBERING = r"(?:(?P<point>\d+(?:\.\d+)*)[.)]?\s+)?"
+CONDITIONAL_HEADING = re.compile(
+    r"^\s*(?:\d+(?:\.\d+)*[.)]?\s+)?(?:если|при|в случае|для|за исключением)\s+[^.!?]+:\s*$", re.I,
+)
 CLAUSE_BREAK = re.compile(r"(?<=[.!?])\s+|(?:\n[ \t]*){2,}|\n(?=[ \t]*\d+(?:\.\d+)*[.)][ \t]+)")
 PREPARATION_CUE = re.compile(r"\b(?:готовит|подготавливает|подготовить|подготовк[ауие])\s+ответ\w*\b", re.I)
 PRIMARY_CUE = re.compile(r"\bпервичн\w*\s+обращени\w*\b", re.I)

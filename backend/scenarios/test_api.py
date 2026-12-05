@@ -248,6 +248,55 @@ class ScenarioApiTest(unittest.TestCase):
         self.assertEqual(source["location"]["engine"], "deepseek")
         self.assertEqual(result["coverage"][0]["documents"][0]["state"], "partial")
 
+    def test_deadline_search_uses_act_header_and_cites_the_complete_clause(self):
+        def clause(days, appeal="первичное"):
+            return [f"1. Отдел готовит ответ на {appeal} обращение в течение {days} календарных дней со дня",
+                    "регистрации обращения."]
+
+        self.pdf("memo", [["СЛУЖЕБНАЯ ЗАПИСКА № 8 от 22 марта 2027 года",
+                           "Тема: согласование порядка № 101 от 15 марта 2027 года.",
+                           "Записка не изменяет срок подготовки ответа."]])
+        self.pdf("order", [["УЧЕБНЫЙ ПОРЯДОК № 101 от 15 марта 2027 года", *clause(10)],
+                           ["4. Для обращений, поступивших повторно, отдел готовит ответ в течение",
+                            "20 календарных дней со дня регистрации."]])
+        self.pdf("earlier", [["ПОРЯДОК № 101 от 15 марта 2026 года", *clause(30)]])
+        self.pdf("instruction", [["ИНСТРУКЦИЯ № 44 от 20 марта 2027 года", *clause(15)]])
+        ids = ["memo", "order", "earlier", "instruction"]
+        cases = [
+            ("Какой срок установлен порядком № 101 от 15 марта 2027 года для первичного обращения?", [], "order", 10, 1),
+            ("Какой срок ответа на повторное обращение?", ["order"], "order", 20, 2),
+            ("Найди порядок №101 за 2026 год", [], "earlier", 30, 1),
+            ("Какой срок для первичного обращения?", ["instruction"], "instruction", 15, 1),
+        ]
+        for query, mentions, document, days, page in cases:
+            with self.subTest(query=query):
+                result = self.result(scenario_id="search", query=query, document_ids=ids, mention_ids=mentions)
+                self.assertIn(f"{days} календарных дней", result["operations"][0]["summary"])
+                self.assertEqual(result["findings"][0]["code"], "verified_reply_deadline")
+                source = result["sources"][0]
+                self.assertEqual((source["document_id"], source["location"]["page"]), (document, page))
+                self.assertIn("\n", source["quote"])
+                self.assertTrue(source["quote"].endswith("."))
+
+        ambiguous = self.result(scenario_id="search", query="Какой срок для первичного обращения по порядку № 101?",
+                                document_ids=ids)
+        self.assertEqual(ambiguous["findings"][0]["status"], "needs_review")
+        comparison = self.result(scenario_id="consultation", query="Какие сроки установлены для первичного обращения?",
+                                 document_ids=ids)
+        self.assertEqual({source["document_id"] for source in comparison["sources"]}, {"order", "earlier", "instruction"})
+
+    def test_deadline_comparison_cites_conditional_heading_separately(self):
+        before, after, instruction = "old-conditional", "new-conditional", "instruction-conditional"
+        text = "1. Отдел готовит ответ на первичное обращение в течение 15 календарных дней со дня регистрации."
+        self.pdf(before, [[text]])
+        self.pdf(instruction, [[text]])
+        self.pdf(after, [["Учебная новая редакция", "Если требуется межведомственный запрос:",
+                          "1. Отдел готовит ответ на первичное обращение в течение 10 календарных дней со дня регистрации."]])
+        result = self.result(scenario_id="change_impact", document_ids=[before, after, instruction],
+                             change_impact={"old_revision_id": before, "new_revision_id": after, "instruction_id": instruction})
+        self.assertEqual(result["findings"][0]["code"], "change_impact_needs_review")
+        self.assertTrue(any("межведомственный запрос" in source["quote"] for source in result["sources"]))
+
     def test_scoped_search_same_titles_and_safe_source(self):
         first = self.upload("Инструкция.docx", word(
             "Срок ответа 15 дней. &lt;img src=x onerror=alert(1)&gt; [click](https://bad.invalid)"

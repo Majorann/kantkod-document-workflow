@@ -10,6 +10,7 @@ from ..checks.package_report import ACT_NUMBER, ACT_NUMBER_SIGN, AMENDED_ACT_LAB
 from ..checks.package_spelling import check_package_spelling
 from ..core.document_search import DATE, NUMBER, SIGNER, find_signatures, keywords, ranked_windows
 from .catalog import TOPICS
+from .deadline_search import add_local_deadlines, answer_reply_deadline, deadline_source, read_deadlines
 from .documents import Text, excerpt_source, make_source
 from .models import (
     AIUse, AttachMissing, DocumentCoverage, PdfLocation, SkippedPage, Source, StrictModel,
@@ -73,10 +74,13 @@ def package(documents, output: Output):
             code="confirmed_missing_appendix" if absence else "local_rule_mismatch" if finding.state == "mismatch" else None,
         )
     counts = Counter(item.status for item in output.findings)
-    output.summary = (f"Комплектность: PDF с OCR-текстом {sum(file.text_pages > 0 for file in report.documents)} "
-                      f"из {len(documents)}. Подтверждено {counts['confirmed']}, нужна ручная сверка "
-                      f"для {counts['needs_review']}, не найдено в выбранных PDF {counts['not_found']}, "
-                      f"потенциальных расхождений {counts['potential']}.")
+    absent = sum(item.code == "confirmed_missing_appendix" for item in output.findings)
+    parts = [f"Подтверждённые связи: {counts['confirmed'] - absent}"]
+    for count, label in ((absent, "подтверждённые пропуски"), (counts["needs_review"], "на ручную сверку"),
+                         (counts["not_found"], "без совпадений в комплекте"), (counts["potential"], "возможные расхождения")):
+        if count:
+            parts.append(f"{label}: {count}")
+    output.summary = "; ".join(parts) + "."
     if not full:
         output.state = "partial" if any(item.text_pages for item in report.documents) else "unavailable"
         output.add("not_checked", "У части PDF отсутствует полный OCR", "Уточните охват по каждому документу.")
@@ -127,7 +131,10 @@ def spelling(documents, output: Output):
     if report.state == "partial" or any(file.partial_pages for file in report.documents):
         output.state = "partial"
         output.limit("spelling_coverage", "Проверьте пропущенные страницы и участки с ненадёжным текстовым слоем.")
-    output.summary = f"{coverage} Словарных замечаний: {len(output.findings)}."
+    count = len(output.findings)
+    output.summary = f"{coverage} Возможные опечатки: {count}." if count else (
+        f"{coverage} На проверенных страницах словарных замечаний нет."
+    )
 
 
 def passage_group(source: Source):
@@ -277,6 +284,11 @@ def search(context, texts, output):
     if not query:
         record_text_coverage(output, texts, [])
         return output.unavailable("question_required", "Введите вопрос по прикреплённым документам.")
+    if not context.permissions.allow_model:
+        evidence = answer_reply_deadline(query, texts, output)
+        if evidence is not None:
+            record_text_coverage(output, texts, evidence)
+            return output
     groups = [search_group(text) for text in texts]
     windows = ranked_windows(query, groups)
     passages = list({source.id: source for window in windows for source in window}.values())
@@ -324,7 +336,7 @@ def search(context, texts, output):
         for source, quote in citations:
             output.add("confirmed", "Цитата подтверждена источником", quote, [source])
     else:
-        output.summary = "Найдены локальные выдержки. Подтверждённый ответ не сформирован."
+        output.summary = "Вот ближайшие совпадения в приложенных файлах. Точный ответ по ним не подтверждён."
         output.add("not_found", "Подтверждённый ответ не сформирован", sources=passages)
     return output
 
@@ -413,6 +425,36 @@ def task_table(context, texts, selected, output):
     return bool(sources)
 
 
+RELATED_DOCUMENTS = re.compile(r"(?:связанн\w+\s+(?:документ\w*|акт\w*)|ссылк\w*\s+на)", re.I)
+REFERENCE_CUE = re.compile(r"ссылается\s+на|в\s+соответствии\s+с|(?:согласование|во\s+исполнение)\s+", re.I)
+
+
+def local_deadline_table(texts, output):
+    rows = []
+    evidence = []
+    for text in texts:
+        if text.document.pdf is None or text.reason or text.skipped_pages or not text.document.unchanged():
+            continue
+        readings, unresolved = read_deadlines(text)
+        if unresolved:
+            continue
+        for kind, (duration, registration, actor), parts in readings[:8 - len(rows)]:
+            source = deadline_source(text, parts)
+            appeal = "первичное" if kind == "primary" else "повторное"
+            label = safe(f"{source.title} · {location(source)}").replace("|", r"\|")
+            cells = [f"Подготовить ответ на {appeal} обращение", actor, f"{duration} {registration}"]
+            cells = [safe(cell).replace("|", r"\|") for cell in cells]
+            rows.append("| " + " | ".join([*cells, f"[{label}]({source.original_url})"]) + " |")
+            evidence.append(source)
+        if len(rows) == 8:
+            break
+    if not rows:
+        return False
+    table = ["| Поручение | Ответственный | Срок | Источник |", "| --- | --- | --- | --- |", *rows]
+    output.add("confirmed", "Поручения со сроком и исполнителем", "\n".join(table), evidence, code="local_task_table")
+    return True
+
+
 def summary(context, operation, texts, output):
     focus = f"{context.scenario.instruction} {context.query}"
     as_table = bool(TASK_TABLE.search(focus))
@@ -421,6 +463,13 @@ def summary(context, operation, texts, output):
     requested = [topic for topic in configured if re.search(SUMMARY_FOCUS[topic], focus, re.I)]
     topics = [topic for topic in configured if topic in ("obligations", "responsible", "deadlines")] if as_table else requested
     topics = topics or configured
+    deadline_sources = add_local_deadlines(texts, output) if "deadlines" in requested and not as_table else []
+    references = []
+    if RELATED_DOCUMENTS.search(focus):
+        references = [source for text in texts for source in text.sources
+                      if REFERENCE_CUE.search(source.quote) and NUMBER.search(source.quote)][:8]
+        for source in references:
+            output.add("confirmed", "Ссылка на документ", sources=[source], code="local_document_reference")
     local = []
     for text in texts:
         grouped = defaultdict(list)
@@ -442,7 +491,9 @@ def summary(context, operation, texts, output):
         if text.sources and len(local) == before:
             source = max(text.sources, key=lambda source: len(terms & keywords(source.quote))) if terms else text.sources[0]
             local.append((None, source, [source]))
-    selected = list({part.id: part for _, _, group in local for part in group}.values())
+    selected = list({
+        part.id: part for part in [*deadline_sources, *references, *(part for _, _, group in local for part in group)]
+    }.values())
     record_text_coverage(output, texts, selected)
     if not selected:
         return output.unavailable("no_text", "В выбранных документах нет доступного текста для сводки.")
@@ -454,8 +505,12 @@ def summary(context, operation, texts, output):
         prioritized = {source.id: source for source in [*first_by_document.values(), *selected]}
         output.sources.update(prioritized)
         built = task_table(context, texts, prioritized.values(), output)
-        output.summary = ("DeepSeek собрал таблицу по разрешённым выдержкам." if built else
-                          "Таблица поручений. Для заполнения нужны разрешённые выдержки и подтверждённые в них сведения.")
+        if built:
+            output.summary = "Таблица поручений по проверенным цитатам."
+        elif local_deadline_table(texts, output):
+            output.summary = "Поручения с явно указанными исполнителями и сроками."
+        else:
+            output.summary = "Выдержки о поручениях приведены ниже. В них не подтверждён полный набор полей для таблицы."
     else:
         citations, reply, _ = model_excerpts(
             context, texts, selected, output,
@@ -471,7 +526,8 @@ def summary(context, operation, texts, output):
             output.add("potential", "Смысловая сводка DeepSeek", reply.summary,
                        [source for source, _ in citations], code="ai_summary")
         output.summary = ("DeepSeek подготовил сводку по разрешённым выдержкам."
-                          if citations and reply.summary else "Локальная сводка по выбранным выдержкам.")
+                          if citations and reply.summary else
+                          "Сроки и ответственные по документам." if deadline_sources else "Сводка с цитатами.")
     for topic, source, group in local:
         output.add("confirmed", "Выдержка из документа", source.quote, group, topic=topic)
     for topic in topics:

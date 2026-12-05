@@ -2,7 +2,7 @@ import re
 from dataclasses import dataclass
 from threading import Event
 
-from ..checks.package_deadline import Deadline, PREPARATION_CUE, PRIMARY_CUE, parse_deadline
+from ..checks.package_deadline import CONDITIONAL_HEADING, Deadline, PREPARATION_CUE, PRIMARY_CUE, parse_deadline
 from ..core.ocr import check_interrupted
 from ..core.revisions import RevisionCoverageError, revision_lines, revision_opcodes
 from .documents import Selected, make_source
@@ -13,9 +13,6 @@ from .results import Output
 
 ROLE_LABELS = ("Старая редакция", "Новая редакция", "Инструкция")
 NUMBERED_PARAGRAPH = re.compile(r"\s*(?:\d+(?:\.\d+)*[.)]|\d+(?:\.\d+)+)\s+")
-CONDITIONAL_HEADING = re.compile(
-    r"^\s*(?:\d+(?:\.\d+)*[.)]?\s+)?(?:если|при|в случае|для|за исключением)\s+[^.!?]+:\s*$", re.I,
-)
 
 
 @dataclass(frozen=True)
@@ -24,6 +21,7 @@ class Clause:
     deadline: Deadline | None
     point: str | None
     span: range
+    condition: Source | None = None
 
 
 def paragraphs(document: Selected):
@@ -58,14 +56,18 @@ def read_pdf_clauses(document: Selected, output: Output, cancel: Event) -> tuple
         lines = []
         candidates = []
         uncitable = 0
-        conditional_context = False
+        condition = None
         for parts in paragraphs(document):
             check_interrupted(cancel)
             start = len(lines)
             lines.extend(fragment.text for _, fragment in parts)
             quote = "\n".join(fragment.text for _, fragment in parts).strip()
             normalized = " ".join(quote.split())
-            conditional_context |= bool(CONDITIONAL_HEADING.fullmatch(normalized))
+            for condition_page, fragment in parts:
+                if CONDITIONAL_HEADING.fullmatch(" ".join(fragment.text.split())):
+                    condition = make_source(document, PdfLocation(
+                        page=condition_page, fragment_ids=[fragment.fragment_id],
+                    ), fragment.text, "ocr")
             if not (PREPARATION_CUE.search(normalized) and PRIMARY_CUE.search(normalized)):
                 continue
             page = parts[0][0]
@@ -77,8 +79,8 @@ def read_pdf_clauses(document: Selected, output: Output, cancel: Event) -> tuple
             source = make_source(document, PdfLocation(
                 page=page, fragment_ids=[fragment.fragment_id for _, fragment in parts],
             ), quote, "ocr")
-            candidates.append(Clause(source, deadline if point and not conditional_context else None, point,
-                                     range(start, len(lines))))
+            candidates.append(Clause(source, deadline if point and condition is None else None, point,
+                                     range(start, len(lines)), condition))
         pages = coverage_lines[-1].page if coverage_lines else 0
         output.coverage.documents.append(DocumentCoverage(
             document_id=document.card.id, format="pdf", state="processed",
@@ -112,13 +114,14 @@ def read_word_clauses(document: Selected, output: Output, cancel: Event) -> tupl
     lines = []
     candidates = []
     uncitable = 0
-    conditional_context = False
+    condition = None
     for part in passages:
         check_interrupted(cancel)
         index = len(lines)
         lines.append(part.quote)
         normalized = " ".join(part.quote.split())
-        conditional_context |= bool(CONDITIONAL_HEADING.fullmatch(normalized))
+        if CONDITIONAL_HEADING.fullmatch(normalized):
+            condition = make_source(document, part.location, part.quote, "structured")
         if not (PREPARATION_CUE.search(normalized) and PRIMARY_CUE.search(normalized)):
             continue
         if len(normalized) > 600:
@@ -126,7 +129,7 @@ def read_word_clauses(document: Selected, output: Output, cancel: Event) -> tupl
             continue
         deadline, point = parse_deadline(part.quote)
         source = make_source(document, part.location, part.quote, "structured")
-        candidates.append(Clause(source, None if conditional_context else deadline, point, range(index, index + 1)))
+        candidates.append(Clause(source, None if condition else deadline, point, range(index, index + 1), condition))
     output.coverage.documents.append(DocumentCoverage(
         document_id=document.card.id, format="docx", state="processed",
         elements_seen=len(lines), elements_selected=len(candidates) + uncitable,
@@ -157,11 +160,15 @@ def select_clause(document, role, output, cancel, actor=None):
                 reason = "В Word найдено несколько подходящих пунктов."
         elif not clauses:
             reason = "Не найден пункт о подготовке ответа на первичное обращение."
+        elif clauses[0].condition:
+            reason = "Перед пунктом отдельно указаны условия применения. Сверьте, относится ли новый срок к прежней обязанности."
         elif clauses[0].deadline is None:
             required = "номер пункта, " if document.card.format == "pdf" else ""
             reason = f"Не удалось подтвердить {required}исполнителя, срок, отсчёт от регистрации или условия применения."
     if reason:
-        return lines, None, f"{role}. {reason}", [item.source for item in clauses[:2]]
+        return lines, None, f"{role}. {reason}", [
+            source for item in clauses[:2] for source in (item.condition, item.source) if source is not None
+        ]
     return lines, clauses[0], "", [clauses[0].source]
 
 

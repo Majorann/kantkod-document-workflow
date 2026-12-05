@@ -160,7 +160,7 @@ const renderMessage = createMessageView({
   sendExcerpt: (sources, request) => composer.sendExcerpt(sources, request),
   attachSearchResult: (card, query) => composer.attachSearchResult(card, query),
 });
-const { addMessage, renderThread, toggleHistory, isChangingRoom, recentChatContext } = createChatHistory({
+const { addMessage, renderThread, toggleHistory, isChangingRoom, latestAssistantMessage, recentChatContext } = createChatHistory({
   uid, renderMessage, notice,
   isBusy: () => composer.isBusy(),
   reportStartupIssue: (message) => { startupIssue = message; },
@@ -183,7 +183,7 @@ const { renderLibrary, isDisconnected } = createScenarioLibrary({
   selectScenario: (id) => composer.selectScenario(id),
 });
 const composer = createComposer({
-  workflow, addMessage, recentChatContext, getScenarios: () => scenarios, setScenarios: (next) => { scenarios = next; },
+  workflow, addMessage, latestAssistantMessage, recentChatContext, getScenarios: () => scenarios, setScenarios: (next) => { scenarios = next; },
   isDisconnected, isChangingRoom, notice, renderRail, renderLibrary, renderThread,
 });
 

@@ -1,10 +1,14 @@
 import unittest
 from contextlib import closing
 from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import pypdfium2 as pdfium
 
-from .package_spelling import native_lines, spelling_candidates
+from ..core.library import Document, LibraryEntry
+from .package_spelling import check_package_spelling, native_lines, spelling_candidates
 
 
 class PackageSpellingTest(unittest.TestCase):
@@ -36,3 +40,24 @@ class PackageSpellingTest(unittest.TestCase):
     def test_codes_dates_abbreviations_and_damaged_tokens_are_excluded(self):
         line = "докумнет № дакумент, 12 дакумент, ДАКУМЕНТ, 17-дакумент, даку́мент, дакумент.рф, дaкумент."
         self.assertEqual([word[0] for word in spelling_candidates(line)], ["докумнет"])
+
+    def test_dictionary_finds_typos_and_accepts_declined_forms(self):
+        lines = [
+            "Отдел подготавлвает ответ и передаёт его на соглосование.",
+            "Секретарь провереяет реквизиты обращения.",
+            "Руководитель утвержддает результат проверки.",
+        ]
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "synthetic.pdf"
+            with closing(pdfium.PdfDocument.new()) as pdf, closing(pdf.new_page(200, 200)):
+                pdf.save(path)
+            entry = LibraryEntry(id="synthetic", title="Учебный текст", pdf=path)
+            with patch("backend.checks.package_spelling.native_lines", return_value=(lines, False, False, False)):
+                findings = check_package_spelling([Document(entry, path, None)]).documents[0].findings
+
+        self.assertEqual({row.original: row.suggestion for row in findings}, {
+            "подготавлвает": "подготавливает",
+            "соглосование": "согласование",
+            "провереяет": "проверяет",
+            "утвержддает": "утверждает",
+        })

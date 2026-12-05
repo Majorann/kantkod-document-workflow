@@ -183,7 +183,7 @@ header.catalog-head{grid-template-columns:1fr minmax(180px,270px) 40px 40px 40px
     <div id="scenario-options"></div>
     <div id="chips"></div>
     <textarea id="draft" rows="1" maxlength="4000"></textarea>
-    <p id="scenario-issue" role="status"></p>
+    <div class="scenario-progress"><progress id="scenario-progress" aria-label="Обработка запроса" hidden></progress><p id="scenario-issue" role="status"></p><button id="stop-ocr-wait" type="button" hidden>Остановить ожидание</button></div>
     <div class="composer-actions">
       <button type="button" id="quick-scenario" aria-controls="composer-picker" aria-expanded="false">Сценарии</button>
       <div class="composer-submit">

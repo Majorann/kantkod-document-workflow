@@ -116,7 +116,10 @@ def run(
                             elif documents:
                                 output.unavailable("no_documents", "Нет доступных файлов для консультации.")
                             else:
-                                output.summary = "Задайте публичный вопрос с интернет-поиском или прикрепите файл."
+                                output.summary = (
+                                    "Проверяю вопрос по открытым источникам." if context.permissions.allow_web
+                                    else "Для ответа по вашим материалам добавьте файл. Публичный вопрос можно проверить в интернете."
+                                )
                         else:
                             summary(context, operation, texts, output)
                     else:
