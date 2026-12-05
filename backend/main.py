@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import deepseek
 from .checks.completeness import analyze_completeness
+from .checks.document_checklist import ChecklistReport, ChecklistRequest, build_document_checklist
 from .checks.package_deadline import PackageCheck, PackageCheckRequest, compare_package_deadlines, package_readiness
 from .checks.package_report import PackageReport, PackageReportRequest, build_package_report
 from .checks.package_semantic import add_semantic_stage, model_auto_enabled
@@ -26,6 +27,7 @@ from .core.archive import (
     ArchiveSourceChanged, CaseArchiveOptions, CaseArchiveRequest, CaseChecks, CaseCopy, CHUNK_SIZE,
     build_archive, case_archive_options,
 )
+from .core.catalog_graph import router as graph_router, suggest_for_new_record
 from .core.document_relationships import Relationship, find_relationships
 from .core.document_chat import CaseChatRequest, ChatReply, ChatRequest, chat, chat_case
 from .core.document_search import SearchRequest, SearchResult, search
@@ -48,6 +50,7 @@ from .core.rubrics import (
     list_groups,
     set_rubric,
 )
+from .core.templates import router as templates_router
 from .scenarios.api import create_router
 from .schemas import AnalysisRequest, AnalysisResult, AnalysisState, DocumentReview, ReviewSummary
 
@@ -62,6 +65,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="КАНТКОД · Внутренний документооборот", lifespan=lifespan)
+app.include_router(templates_router)
+app.include_router(graph_router)
 fixture_path = Path(__file__).resolve().parents[1] / "local" / "result.mock.json"
 mock_results: dict[str, AnalysisResult] = {}
 if fixture_path.is_file():
@@ -217,13 +222,22 @@ def package_report(request: PackageReportRequest) -> PackageReport:
     return report
 
 
-@app.post("/api/v1/package-spelling")
-def package_spelling(request: SpellingRequest) -> SpellingReport:
+def selected_documents(document_ids: list[str]) -> list[Document]:
     library = library_or_error()
-    ids = list(dict.fromkeys(request.document_ids))
+    ids = list(dict.fromkeys(document_ids))
     if any(document_id not in library for document_id in ids):
         raise HTTPException(status_code=404, detail="Один из PDF комплекта недоступен.")
-    return check_package_spelling([library[document_id] for document_id in ids])
+    return [library[document_id] for document_id in ids]
+
+
+@app.post("/api/v1/package-spelling")
+def package_spelling(request: SpellingRequest) -> SpellingReport:
+    return check_package_spelling(selected_documents(request.document_ids))
+
+
+@app.post("/api/v1/document-checklist")
+def document_checklist(request: ChecklistRequest) -> ChecklistReport:
+    return build_document_checklist(selected_documents(request.document_ids))
 
 
 @app.get("/api/v1/library")
@@ -281,8 +295,14 @@ async def start_recognition(document_id: str) -> RecognitionStatus:
 
 
 @app.post("/api/v1/library", status_code=201)
-async def upload_document(request: Request, filename: str, case_id: str | None = None) -> DocumentCard:
-    return await save_pdf_upload(request, filename, case_id, uploads_path())
+async def upload_document(
+    request: Request, background_tasks: BackgroundTasks, filename: str,
+    case_id: str | None = None, allow_model: bool = False,
+) -> DocumentCard:
+    card = await save_pdf_upload(request, filename, case_id, uploads_path(), recognize_on_upload=True)
+    if allow_model:
+        background_tasks.add_task(suggest_for_new_record, f"document:{card.id}")
+    return card
 
 
 async def save_pdf_upload(
@@ -411,7 +431,6 @@ def list_cases() -> list[CaseInventory]:
     return cases_or_error(library_or_error())
 
 
-@app.post("/api/v1/library/cases", status_code=201)
 def add_case(request: CaseCreate) -> CaseInventory:
     try:
         return create_case(request)
@@ -419,6 +438,14 @@ def add_case(request: CaseCreate) -> CaseInventory:
         raise HTTPException(status_code=409, detail="Дело с таким индексом уже есть.") from None
     except (OSError, ValueError, sqlite3.Error):
         raise HTTPException(status_code=503, detail="Не удалось создать дело.") from None
+
+
+@app.post("/api/v1/library/cases", status_code=201)
+def add_case_route(request: CaseCreate, background_tasks: BackgroundTasks, allow_model: bool = False) -> CaseInventory:
+    case = add_case(request)
+    if allow_model:
+        background_tasks.add_task(suggest_for_new_record, f"position:{case.id}")
+    return case
 
 
 @app.get("/api/v1/library/cases/{case_id}/settings")

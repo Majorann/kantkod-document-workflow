@@ -96,6 +96,30 @@ def pdf_page_count(path: Path, cancel: Optional[Event] = None) -> int:
     return int(match[1])
 
 
+def recognize_images(directory: str, numbers: list[int], cancel: Optional[Event]) -> list[RecognizedPage]:
+    powershell = shutil.which("powershell.exe")
+    if not powershell:
+        raise RuntimeError("Для локального распознавания нужен Windows PowerShell.")
+    script = OCR_SCRIPT.read_text(encoding="utf-8")
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    output = run_tool(
+        [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        "Windows OCR",
+        env={**os.environ, "KANTKOD_OCR_IMAGES": directory},
+        cancel=cancel,
+    )
+    recognized = TypeAdapter(list[RecognizedPage]).validate_json(output)
+    if [page.number for page in recognized] != numbers:
+        raise RuntimeError("OCR вернул страницы, которые не совпадают с запросом.")
+    return recognized
+
+
+def recognize_image(path: Path, format: str) -> list[str]:
+    with TemporaryDirectory(prefix="kantkod-image-ocr-") as directory:
+        shutil.copyfile(path, Path(directory) / f"page-00000001.{format}")
+        return recognize_images(directory, [1], None)[0].lines
+
+
 def recognize_pdf(pdf: Path, page_numbers: list[int], cancel: Optional[Event] = None) -> DocumentOcr:
     if pdf.suffix.lower() != ".pdf" or not pdf.is_file():
         raise ValueError(f"Файл PDF не найден: {pdf}")
@@ -131,18 +155,7 @@ def recognize_pdf(pdf: Path, page_numbers: list[int], cancel: Optional[Event] = 
             if not prefix.with_suffix(".png").is_file():
                 raise ValueError(f"PDF не содержит страницу {number}.")
 
-        script = OCR_SCRIPT.read_text(encoding="utf-8")
-        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-        output = run_tool(
-            [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-            "Windows OCR",
-            env={**os.environ, "KANTKOD_OCR_IMAGES": directory},
-            cancel=cancel,
-        )
-
-    recognized = TypeAdapter(list[RecognizedPage]).validate_json(output)
-    if [page.number for page in recognized] != requested:
-        raise RuntimeError("OCR вернул страницы, которые не совпадают с запросом.")
+        recognized = recognize_images(directory, requested, cancel)
 
     pages = [
         Page(

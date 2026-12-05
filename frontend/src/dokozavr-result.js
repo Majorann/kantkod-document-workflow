@@ -1,0 +1,253 @@
+import { locationLabel } from "./scenario-fields.js";
+
+const findingStates = {
+  confirmed: "Подтверждено",
+  potential: "Потенциальное несоответствие",
+  not_found: "Не найдено",
+  needs_review: "Требуется ручная сверка",
+  not_checked: "Не проверено",
+  unavailable: "Операция недоступна",
+};
+const findingCodes = {
+  confirmed_missing_appendix: "Подтверждено отсутствие приложения",
+  package_document_not_attached: "Документ не приложен",
+};
+const analysisStates = { completed: "Завершён", failed: "Прерван", cancelled: "Отменён" };
+const operationStates = { partial: "Проверка выполнена частично", unavailable: "Проверка недоступна" };
+const aiStates = {
+  completed: "DeepSeek ответил",
+  partial: "DeepSeek обработал часть данных",
+  failed: "Не удалось получить пригодный ответ DeepSeek",
+  declined: "Данные не отправлены в DeepSeek",
+  unavailable: "DeepSeek недоступен",
+};
+const urgent = new Set(["needs_review", "not_checked", "unavailable"]);
+
+function element(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+
+function sourceLink(value, title, web = false) {
+  try {
+    const url = new URL(value, location.origin);
+    if (web ? !["http:", "https:"].includes(url.protocol) || url.username || url.password
+      : url.origin !== location.origin || !url.pathname.startsWith("/api/v1/")) return element("span", title);
+    const anchor = element("a", title);
+    anchor.href = url.href;
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    return anchor;
+  } catch {
+    return element("span", title);
+  }
+}
+
+function openSource(source) {
+  const address = source.legacy ? "PDF · стр. " + source.page : locationLabel(source);
+  return sourceLink(source.original_url || source.pdf_url, source.title + " · " + address);
+}
+
+function sourceCard(source, approve) {
+  const item = element("li");
+  item.append(openSource(source));
+  if (source.quote) item.append(element("blockquote", source.quote));
+  if (approve && source.quote?.length <= 1200 && /^[a-f0-9]{64}$/.test(source.id)) {
+    const button = element("button", "Отправить выдержку в DeepSeek");
+    button.type = "button";
+    button.onclick = () => approve([source]);
+    item.append(button);
+  }
+  return item;
+}
+
+function listOfSources(sources, approve) {
+  const list = element("ul");
+  list.append(...sources.map((source) => sourceCard(source, approve)));
+  return list;
+}
+
+function table(headers) {
+  const wrapper = element("div", "", "dokozavr-result-table");
+  const grid = element("table");
+  const head = grid.createTHead().insertRow();
+  for (const title of headers) {
+    const heading = element("th", title);
+    heading.scope = "col";
+    head.append(heading);
+  }
+  wrapper.append(grid);
+  return [wrapper, grid.createTBody()];
+}
+
+function findingLabel(row) {
+  return findingCodes[row.code] || findingStates[row.status] || row.status;
+}
+
+function packageTable(rows, references) {
+  const [wrapper, body] = table(["Что проверили", "Результат", "Что делать"]);
+  for (const row of rows) {
+    const entry = body.insertRow();
+    const item = entry.insertCell();
+    item.append(element("span", row.title));
+    for (const source of references(row)) item.append(element("br"), openSource(source));
+    entry.insertCell().append(element("span", findingLabel(row), "finding-status"));
+    const action = row.code === "confirmed_missing_appendix" ? "Приложите отсутствующий документ."
+      : row.status === "confirmed" ? ""
+      : row.status === "not_found" ? "Проверьте, нужно ли добавить документ."
+      : "Сверьте с оригиналами.";
+    const next = entry.insertCell();
+    if (row.detail && row.detail !== row.title) next.append(element("p", row.detail));
+    if (action) next.append(element("p", action));
+    if (!next.childNodes.length) next.textContent = "—";
+  }
+  return wrapper;
+}
+
+function deadlineTable(result) {
+  const [wrapper, body] = table(["Было", "Стало", "В инструкции"]);
+  const entry = body.insertRow();
+  for (const id of result.document_ids) {
+    const cell = entry.insertCell();
+    const sources = result.sources.filter(({ document_id }) => document_id === id);
+    if (sources.length) cell.append(listOfSources(sources));
+    else cell.textContent = "Цитата для сверки недоступна.";
+  }
+  return wrapper;
+}
+
+export function renderResult(result, request, runState, sendExcerpt, markdown, scopeNames = {}) {
+  const area = element("section", "", "dokozavr-sources");
+  const { findings = [], sources = [], operations = [], ai = [], coverage = [], errors = [], limitations = [] } = result;
+  const byId = new Map(sources.map((source) => [source.id, source]));
+  const references = (row) => row.source_ids.map((id) => byId.get(id)).filter(Boolean);
+  const name = (id) => scopeNames[id] || sources.find(({ document_id }) => document_id === id)?.title || id;
+  const approve = sendExcerpt && request && !request.permissions?.allow_model && !request.permissions?.allow_web
+    && operations.some(({ operation }) => ["search", "summary", "consultation"].includes(operation))
+    ? (items) => sendExcerpt(items, request) : null;
+
+  if (runState) area.append(element("p", "Анализ · " + (analysisStates[runState] || runState), "analysis-state"));
+  for (const entry of ai) {
+    const label = aiStates[entry.state];
+    if (label) area.append(element("p", [label, entry.reason].filter(Boolean).join(" · "), "result-status"));
+  }
+  const immediate = new Set([
+    ...errors.map(({ message }) => message),
+    ...limitations.filter(({ code }) => code.startsWith("model_") || code === "excerpts_not_approved").map(({ message }) => message),
+  ]);
+  if (result.web_status === "unavailable") immediate.add("Веб-поиск недоступен. Интернет-источники не проверены.");
+  if (result.web_status === "no_sources") immediate.add("DeepSeek не вернул пригодных ссылок для ответа.");
+  if (result.web_status === "not_used" && request?.permissions?.allow_web) immediate.add("DeepSeek не использовал веб-поиск.");
+  for (const message of immediate) area.append(element("p", message, "result-status"));
+
+  const isImpact = result.scenario_id === "change_impact";
+  const packageRows = findings.filter(({ operation }) => operation === "package");
+  for (const operation of operations) {
+    if (operationStates[operation.state]) area.append(element("p", operationStates[operation.state], "result-status"));
+    if (!(isImpact && findings.length) && !(operation.operation === "consultation" && result.web_status === "cited")) {
+      area.append(element("p", operation.summary));
+    }
+  }
+  if (packageRows.length) area.append(packageTable(packageRows, references));
+  if (isImpact) {
+    const finding = findings[0];
+    if (finding) {
+      area.append(element("p", findingLabel(finding) + " · " + finding.title, "finding-status"));
+      if (finding.detail) area.append(element("p", finding.detail));
+    }
+    area.append(deadlineTable(result));
+  }
+
+  const rows = findings.filter(({ operation }) => !["package", "change_impact"].includes(operation));
+  const rendered = new Set();
+  for (const row of rows) {
+    if (row.code === "ai_task_table") {
+      area.append(markdown(row.detail));
+    } else if (row.detail || urgent.has(row.status) || row.status === "potential" || row.status === "confirmed") {
+      area.append(element("p", findingLabel(row) + " · " + row.title, "finding-status"));
+      if (row.detail && row.detail !== row.title) area.append(element("p", row.detail));
+    } else continue;
+    const items = references(row);
+    items.forEach((source) => rendered.add(source.id));
+    if (items.length) area.append(listOfSources(items, approve));
+  }
+  if (!operations.length && request && (result.markdown || result.summary) && result.web_status !== "cited") {
+    area.append(markdown(result.markdown || result.summary));
+  }
+  if (result.web_status === "cited") {
+    area.append(markdown(result.markdown));
+    const links = element("ul");
+    for (const source of result.web_sources) {
+      const row = element("li");
+      row.append(sourceLink(source.url, source.title, true));
+      links.append(row);
+    }
+    area.append(links);
+  }
+
+  if (!isImpact && !packageRows.length) {
+    const remaining = sources.filter(({ id }) => !rendered.has(id));
+    if (remaining.length) area.append(listOfSources(remaining.slice(0, 3), approve));
+    if (remaining.length > 3) {
+      const more = element("details");
+      more.append(element("summary", "Другие источники · " + (remaining.length - 3)), listOfSources(remaining.slice(3), approve));
+      area.append(more);
+    }
+  }
+  if (approve && operations.some(({ operation }) => operation === "summary")) {
+    const items = sources.filter(({ quote }) => quote.length <= 1200).slice(0, 8);
+    if (items.length) {
+      const send = element("button", request.query?.startsWith("Таблица поручений") ? "Заполнить таблицу с DeepSeek" : "Собрать сводку с DeepSeek");
+      send.type = "button";
+      send.onclick = () => approve(items);
+      area.append(send);
+    }
+  }
+
+  const details = element("details", "", "result-coverage");
+  details.append(element("summary", "Охват и ограничения"));
+  const skipped = new Set();
+  for (const operation of coverage) {
+    if (operation.blocks_total != null) {
+      details.append(element("p", "Блоков обработано: " + operation.blocks_processed + " из " + operation.blocks_total));
+      if (operation.cross_groups_total) details.append(element("p", "Межблочных групп сверено: " + operation.cross_groups_processed + " из " + operation.cross_groups_total));
+      for (const block of operation.skipped_blocks || []) details.append(element("p", "Блок " + block.index + " · " + block.reason));
+    }
+    for (const doc of operation.documents) {
+      const title = name(doc.document_id);
+      const pages = doc.total_pages != null ? " · страниц с текстом " + (doc.text_pages ?? 0) + " из " + doc.total_pages : "";
+      const processed = doc.fully_processed_pages != null ? " · полностью обработано " + doc.fully_processed_pages : "";
+      details.append(element("p", title + pages + processed));
+      if (doc.reason) {
+        details.append(element("p", doc.reason));
+        if (doc.state === "skipped" || doc.state === "partial") skipped.add(title + " · " + doc.reason);
+      }
+      for (const page of doc.skipped_pages || []) details.append(element("p", "Стр. " + page.page + " · " + page.reason));
+    }
+  }
+  for (const reason of skipped) area.append(element("p", reason, "result-status"));
+  for (const issue of limitations) if (!immediate.has(issue.message)) details.append(element("p", issue.message));
+  if (details.childNodes.length > 1) area.append(details);
+  return area;
+}
+
+export function renderLibraryResult(result, onAttach) {
+  const area = element("section", "", "dokozavr-sources");
+  if (result.answer) area.append(element("p", result.answer));
+  if (result.evidence.length) {
+    area.append(listOfSources(result.evidence.map((entry) => ({ ...entry, legacy: true }))));
+  }
+  for (const card of result.documents.slice(0, 20)) {
+    const entry = element("p");
+    const pdf = "/api/v1/library/" + encodeURIComponent(card.id) + "/pdf";
+    const attach = element("button", "Прикрепить для уточнения");
+    attach.type = "button";
+    attach.onclick = () => onAttach(card, result.query);
+    entry.append(sourceLink(pdf, card.title), " ", attach);
+    area.append(entry);
+  }
+  if (result.documents.length > 20) area.append(element("p", "Уточните запрос, чтобы увидеть остальные документы."));
+  return area;
+}

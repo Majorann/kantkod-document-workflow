@@ -3,6 +3,8 @@ import { CaseEditor, Inventory, useCases } from "./cases.jsx";
 import { useChatHistory } from "./chat-history.js";
 import { Completeness } from "./completeness.jsx";
 import { DocumentWorkspace } from "./document.jsx";
+import { PackageCheck } from "./package-check.jsx";
+import { Templates } from "./templates.jsx";
 import { RubricControls } from "./rubrics.jsx";
 import { SearchChat } from "./search-chat.jsx";
 import { Sidebar } from "./sidebar.jsx";
@@ -15,7 +17,7 @@ function readPage() {
     return itemId === "completeness" ? { section, id, tab: itemId } : { section, id, chatId: itemId };
   }
   if (section === "cases") return { section, id, documentId: itemId };
-  if (section === "completeness") return { section };
+  if (["completeness", "package-check", "templates"].includes(section)) return { section };
   return { section: section === "library" ? "library" : "search", id };
 }
 
@@ -32,7 +34,9 @@ export function LegacyWorkspace({ library, recognition }) {
   const inventory = page.section === "cases";
   const checking = page.section === "completeness";
   const opened = page.section === "documents";
-  const browsing = !inventory && !opened && !checking;
+  const checkingPackage = page.section === "package-check";
+  const creating = page.section === "templates";
+  const browsing = !inventory && !opened && !checking && !checkingPackage && !creating;
   const threadId = browsing ? page.id ?? null : lastThreadId;
   const current = library.data?.find(({ id }) => id === page.id);
   const viewingDocument = opened && !!current;
@@ -111,6 +115,8 @@ export function LegacyWorkspace({ library, recognition }) {
         {inventory && <Inventory cases={cases} caseId={page.id} documentId={page.documentId}
           library={library} recognition={recognition} chats={chats} onEdit={setCaseEditor} />}
         {checking && <Completeness documents={library.data ?? []} recognition={recognition} allowModel={allowModel} />}
+        {checkingPackage && <PackageCheck library={library} recognition={recognition} />}
+        {creating && <Templates />}
       </main>
       {caseEditor && <CaseEditor editor={caseEditor} cases={cases} chats={chats}
         onClose={() => setCaseEditor(null)} onSaved={onCaseSaved} />}

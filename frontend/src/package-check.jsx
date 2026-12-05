@@ -14,6 +14,21 @@ const linkLabels = { matched: "Найдена связь", mentioned: "Упом�
 const coverageLabels = { checked: "Текст на всех страницах", partial: "OCR неполный", not_checked: "OCR недоступен" };
 const modelLabels = { completed: "Выполнен", not_enabled: "Не включён", unavailable: "Недоступен" };
 const deadlineLabels = { match: "Срок совпадает", mismatch: "Сроки расходятся", needs_review: "Нужна сверка", not_checked: "Нужна сверка" };
+const checklistLabels = {
+  found: "Найдено в тексте",
+  verified: "Проверено",
+  mismatch: "Расхождение",
+  candidate: "Есть замечания для сверки",
+  not_found: "Шаблоны без совпадений",
+  needs_review: "Нужна сверка",
+};
+
+const checklistTones = {
+  verified: "pass",
+  mismatch: "mismatch",
+  candidate: "needs_review",
+  needs_review: "needs_review",
+};
 
 function PackageFile({ document, coverage, recognition, disabled, onReplace }) {
   const { active, queued, pending, error } = recognition.forDocument(document.id);
@@ -85,6 +100,80 @@ function Citations({ evidence, showLinks = true }) {
         </div>
       ))}
     </div>
+  );
+}
+
+function ChecklistDocument({ document, bases, expanded }) {
+  const grouped = new Map();
+  for (const check of document.checks) {
+    if (!grouped.has(check.group)) grouped.set(check.group, []);
+    grouped.get(check.group).push(check);
+  }
+  return (
+    <details className="checklist-document" open={expanded || undefined}>
+      <summary>
+        {pdfLabel(document.title)} · {document.total_pages === null
+          ? "охват PDF неизвестен" : document.text_pages + " из " + document.total_pages + " страниц с текстом"}
+      </summary>
+      <div className="package-relationship-content">
+        {[...grouped].map(([group, checks]) => (
+          <details className="checklist-group" key={group}>
+            <summary>{group}</summary>
+            <div className="package-relationship-content">
+              {checks.map((check) => (
+                <details className="checklist-row" key={check.id}>
+                  <summary>
+                    {check.id}. {check.title} · <span className={"check-status " + (checklistTones[check.status] ?? "")}>
+                      {checklistLabels[check.status]}
+                    </span>
+                  </summary>
+                  <div className="package-relationship-content">
+                    <p>{check.reason}</p>
+                    {check.evidence.length > 0 && <Citations evidence={check.evidence} />}
+                    {check.basis_ids.length > 0 && (
+                      <ul className="checklist-bases" aria-label="Источники для сверки">
+                        {check.basis_ids.map((id) => (
+                          <li key={id}><a href={bases[id].url} target="_blank" rel="noreferrer">{bases[id].title}</a></li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </details>
+              ))}
+            </div>
+          </details>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+function DocumentChecklist({ ids }) {
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const request = new AbortController();
+    sendJson("/api/v1/document-checklist", "POST", { document_ids: JSON.parse(ids) }, request.signal)
+      .then((report) => { if (!request.signal.aborted) setResult(report); })
+      .catch((failure) => { if (!request.signal.aborted) setError(failure.message); });
+    return () => request.abort();
+  }, [ids, attempt]);
+
+  return (
+    <section className="surface card package-result" aria-labelledby="document-checklist-title">
+      <h2 id="document-checklist-title">Проверки по каждому документу</h2>
+      {error && <RequestError message={error} retry={() => { setError(""); setAttempt((value) => value + 1); }} />}
+      {!result && !error && <p className="muted" role="status">Проверяю текст PDF…</p>}
+      {result && (
+        <>
+          {result.documents.map((document, index) => (
+            <ChecklistDocument key={document.document_id} document={document} bases={result.bases} expanded={index === 0} />
+          ))}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -317,6 +406,7 @@ export function PackageCheck({ library, recognition }) {
   const [attempt, setAttempt] = useState(0);
   const [sending, setSending] = useState(false);
   const [semanticError, setSemanticError] = useState("");
+  const [approvedVersion, setApprovedVersion] = useState(null);
   const picker = useRef(null);
   const uploadLock = useRef(false);
   const requestedOCR = useRef(new Set());
@@ -430,7 +520,7 @@ export function PackageCheck({ library, recognition }) {
   }
 
   useEffect(() => {
-    if (!automaticVersion || waitingForOCR || checking || uploading || modelRequest.current ||
+    if (!automaticVersion || approvedVersion !== automaticVersion || waitingForOCR || checking || uploading || modelRequest.current ||
         requestedModelVersion.current === automaticVersion) return;
     requestedModelVersion.current = automaticVersion;
     const controller = new AbortController();
@@ -463,7 +553,7 @@ export function PackageCheck({ library, recognition }) {
         setSending(false);
       }
     });
-  }, [automaticVersion, checking, documentIds, uploading, waitingForOCR]);
+  }, [approvedVersion, automaticVersion, checking, documentIds, uploading, waitingForOCR]);
 
   const empty = documents.length === 0;
   const visibleReport = !waitingForOCR || sending ? currentReport : null;
@@ -473,7 +563,7 @@ export function PackageCheck({ library, recognition }) {
     <section className="package-check" aria-labelledby="package-check-title">
       <header className="package-heading">
         <h1 id="package-check-title">Проверить комплект</h1>
-        <p className="muted">Загрузите PDF. Программа распознает документы, найдёт связи и соберёт отчёт по комплекту.</p>
+        <p className="muted">Загрузите PDF. После распознавания откроются проверки каждого файла и связи между документами.</p>
         <a className="text-link" href="#/library">Открыть библиотеку</a>
       </header>
       <div className="package-options">
@@ -516,7 +606,6 @@ export function PackageCheck({ library, recognition }) {
           </button>
           {empty && <p className="muted">Выберите файлы или перетащите PDF сюда.</p>}
         </div>
-        {empty && <p className="muted">При включённом DeepSeek короткие выдержки из PDF отправляются автоматически после OCR.</p>}
         <SavedFiles documents={saved} disabled={controlsDisabled} onAdd={addSaved} />
         {uploading && <p role="status" className="muted">Загружаю PDF…</p>}
         {uploadErrors.length > 0 && <RequestError message={uploadErrors.join(" ")} />}
@@ -541,6 +630,14 @@ export function PackageCheck({ library, recognition }) {
           {semanticError && <RequestError message={semanticError} />}
           {!visibleReport && !checkError && (
             <p className="muted" role="status">{waitingForOCR ? "Распознаю PDF комплекта…" : "Собираю локальный отчёт…"}</p>
+          )}
+          {!uploading && !waitingForOCR && <DocumentChecklist key={reportKey} ids={documentIds} />}
+          {automaticVersion && requestedModelVersion.current !== automaticVersion && (
+            <section className="surface card package-result" aria-label="Смысловая проверка с DeepSeek">
+              <p>DeepSeek получит короткие распознанные выдержки из PDF текущего комплекта.</p>
+              <button type="button" className="button secondary" disabled={controlsDisabled || waitingForOCR}
+                onClick={() => setApprovedVersion(automaticVersion)}>Подтвердить отправку выдержек</button>
+            </section>
           )}
           {visibleReport && (
             <PackageReport report={visibleReport} sending={sending} />

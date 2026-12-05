@@ -1,6 +1,8 @@
 import json
 import re
+from hashlib import sha256
 from pathlib import Path
+from threading import Lock
 from typing import Literal
 from uuid import uuid4
 
@@ -14,7 +16,7 @@ from ..core.library import read_selected_library
 from ..core.uploads import staged_upload
 from . import storage
 from .catalog import BUILTINS, CATEGORIES, MODEL_REASON, TOPICS, catalog, operation_catalog
-from .documents import Selected, office_directory, office_paths, select
+from .documents import Selected, attachment_directory, attachment_paths, select
 from .handlers import MODEL_ERRORS
 from .jobs import Jobs
 from .models import (
@@ -22,6 +24,10 @@ from .models import (
     ScenarioDraft, ScenarioImportPreview, ScenarioTransfer, StrictModel, Version, WizardRequest, WizardResult,
 )
 from .office import MAX_FILE_BYTES, OfficeError, read_office
+from .plain_files import (
+    IMAGE_MAGIC, IMAGE_TYPES, MAX_TEXT_BYTES, TEXT_TYPES, TextFileError, make_image_reading,
+    read_cloud_lines, read_text_file, recognize_locally, save_image_result,
+)
 
 MENTION = re.compile(r"@\{([a-zA-Z0-9_-]{1,128})\}")
 UNBOUND_AT = re.compile(r"(?<![\w@])@")
@@ -30,10 +36,16 @@ OFFICE_TYPES = {
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
+ATTACHMENT_TYPES = {**OFFICE_TYPES, **TEXT_TYPES, **IMAGE_TYPES}
 
 
 class AttachmentsRequest(StrictModel):
     document_ids: list[DocumentId] = Field(default_factory=list, max_length=20)
+
+
+class ImageOcrRequest(StrictModel):
+    version: Version
+    approved: StrictBool
 
 
 class ChatMessage(StrictModel):
@@ -94,18 +106,20 @@ def scenario_for(request: RunRequest):
 def create_router(upload_pdf):
     api = APIRouter(prefix="/api/v1/scenarios", tags=["Сценарии"])
     jobs = Jobs()
+    image_ocr_lock = Lock()
+    active_image_ocr: set[str] = set()
 
     def resolve(attached, selected) -> list[Selected]:
         if not attached:
             return []
         try:
             library = read_selected_library(set(attached), set(selected))
-            office = office_paths([key for key in attached if key not in library])
+            files = attachment_paths([key for key in attached if key not in library])
         except (OSError, ValueError):
             raise HTTPException(503, "Локальное хранилище документов недоступно.") from None
-        if any(key not in library and key not in office for key in attached):
+        if any(key not in library and key not in files for key in attached):
             raise HTTPException(404, "Один из прикреплённых документов не найден.")
-        return [select(key, library.get(key), library[key].path if key in library else office[key]) for key in selected]
+        return [select(key, library.get(key), library[key].path if key in library else files[key]) for key in selected]
 
     @api.get("/catalog")
     def get_catalog() -> Catalog:
@@ -137,26 +151,81 @@ def create_router(upload_pdf):
             card = await upload_pdf(request, filename)
             documents = await run_in_threadpool(resolve, [card.id], [card.id])
             return documents[0].card
-        if format not in OFFICE_TYPES:
-            raise HTTPException(415, "Поддерживаются PDF, DOCX и XLSX.")
+        if format not in ATTACHMENT_TYPES:
+            raise HTTPException(415, "Поддерживаются PDF, DOCX, XLSX, TXT, MD, PNG и JPEG.")
         title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", filename[:-len(suffix)])[:100].strip(" .") or "Документ"
         key = uuid4().hex
-        directory = office_directory()
+        document_id = f"upload-{key}"
+        directory = attachment_directory()
         path = directory / f"{key}_{title}{suffix}"
+        limit = MAX_TEXT_BYTES if format in TEXT_TYPES else MAX_FILE_BYTES
+        magic = b"PK\x03\x04" if format in OFFICE_TYPES else IMAGE_MAGIC.get(format, b"")
         try:
-            async with staged_upload(request, directory, MAX_FILE_BYTES, format.upper(), b"PK\x03\x04") as staged:
-                await run_in_threadpool(read_office, staged, format)
+            async with staged_upload(request, directory, limit, format.upper(), magic) as staged:
+                if format in OFFICE_TYPES:
+                    await run_in_threadpool(read_office, staged, format)
+                elif format in TEXT_TYPES:
+                    await run_in_threadpool(read_text_file, staged)
                 staged.replace(path)
-        except OfficeError as error:
+            document = await run_in_threadpool(select, document_id, None, path)
+            if format in IMAGE_TYPES and document.card.version:
+                reading = await run_in_threadpool(recognize_locally, path, format, document.card.version)
+                await run_in_threadpool(save_image_result, document_id, reading)
+                return document.card.model_copy(update={"image_ocr": reading.status})
+        except (OfficeError, TextFileError) as error:
             raise HTTPException(422, str(error)) from None
         except OSError:
             raise HTTPException(503, "Не удалось сохранить документ.") from None
-        document = await run_in_threadpool(select, f"upload-{key}", None, path)
         return document.card
 
     @api.get("/documents/{document_id}")
     def document(document_id: DocumentId) -> Attachment:
         return resolve([document_id], [document_id])[0].card
+
+    @api.post("/documents/{document_id}/image-ocr")
+    def cloud_image_ocr(document_id: DocumentId, request: ImageOcrRequest, response: Response) -> Attachment:
+        if not request.approved:
+            raise HTTPException(403, "Подтвердите отправку изображения в DeepSeek.")
+        if not deepseek.live_available():
+            raise HTTPException(503, MODEL_REASON)
+        with image_ocr_lock:
+            if document_id in active_image_ocr:
+                raise HTTPException(409, "Изображение уже распознаётся.")
+            active_image_ocr.add(document_id)
+        try:
+            doc = resolve([document_id], [document_id])[0]
+            card = doc.card
+            if card.format not in IMAGE_TYPES:
+                raise HTTPException(415, "Распознавание доступно для PNG и JPEG.")
+            if card.version != request.version:
+                raise HTTPException(409, "Версия изображения изменилась. Подтвердите отправку текущего файла.")
+            response.headers["Cache-Control"] = "no-store"
+            if card.image_ocr and card.image_ocr.state in ("ready", "partial"):
+                return card
+            try:
+                with doc.path.open("rb") as stream:
+                    data = stream.read(MAX_FILE_BYTES + 1)
+            except OSError:
+                raise HTTPException(503, "Не удалось прочитать изображение.") from None
+            if len(data) > MAX_FILE_BYTES or sha256(data).hexdigest() != request.version:
+                raise HTTPException(409, "Изображение изменилось при чтении. Обновите прикрепления.")
+            if not data.startswith(IMAGE_MAGIC[card.format]):
+                raise HTTPException(415, "Содержимое файла не распознано как PNG или JPEG.")
+            try:
+                text, incomplete = deepseek.request_image_ocr(data, card.format, approved=True)
+            except MODEL_ERRORS:
+                raise HTTPException(502, "DeepSeek не вернул результат распознавания. Можно повторить запрос.") from None
+            if not doc.unchanged():
+                raise HTTPException(409, "Изображение изменилось во время распознавания. Обновите прикрепления.")
+            reading = make_image_reading(request.version, "deepseek", read_cloud_lines(text), incomplete)
+            try:
+                save_image_result(document_id, reading)
+            except OSError:
+                raise HTTPException(503, "Не удалось сохранить результат распознавания.") from None
+            return card.model_copy(update={"image_ocr": reading.status})
+        finally:
+            with image_ocr_lock:
+                active_image_ocr.discard(document_id)
 
     @api.get("/documents/{document_id}/original", response_class=FileResponse)
     def original(document_id: DocumentId, version: Version | None = None) -> FileResponse:
@@ -169,7 +238,9 @@ def create_router(upload_pdf):
             return FileResponse(doc.path, media_type="application/pdf")
         return FileResponse(
             doc.path, filename=doc.card.title + "." + doc.card.format,
-            media_type=OFFICE_TYPES[doc.card.format],
+            media_type=ATTACHMENT_TYPES[doc.card.format],
+            content_disposition_type="inline" if doc.card.format in IMAGE_TYPES else "attachment",
+            headers={"X-Content-Type-Options": "nosniff"},
         )
 
     @api.post("/runs", status_code=202)
@@ -183,10 +254,10 @@ def create_router(upload_pdf):
         if request.change_impact:
             selected = request.change_impact.ordered_ids()
             if len(set(selected)) != 3 or set(selected) - set(attached) or mentioned:
-                raise HTTPException(422, "Выберите три разных прикреплённых PDF по ролям без упоминаний.")
+                raise HTTPException(422, "Выберите три разных прикреплённых документа по ролям без упоминаний.")
         documents = resolve(attached, selected)
-        if impact and any(doc.card.format != "pdf" for doc in documents):
-            raise HTTPException(422, "Старая редакция, новая редакция и инструкция должны быть PDF.")
+        if impact and any(doc.card.format not in draft.formats for doc in documents):
+            raise HTTPException(422, "Для старой редакции, новой редакции и инструкции подходят PDF и DOCX.")
         versions = {doc.card.id: doc.card.version for doc in documents}
         if any(versions[key] != request.versions[key] for key in versions.keys() & request.versions.keys()):
             raise HTTPException(409, "Версия одного из выбранных документов изменилась. Обновите прикрепления.")

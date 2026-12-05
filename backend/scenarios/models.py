@@ -11,7 +11,8 @@ class StrictModel(BaseModel):
 
 DocumentId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]+$", max_length=128)]
 Version = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
-Format = Literal["pdf", "docx", "xlsx"]
+Format = Literal["pdf", "docx", "xlsx", "txt", "md", "png", "jpg", "jpeg"]
+CHANGE_IMPACT_FORMATS: tuple[Format, ...] = ("pdf", "docx")
 OperationId = Literal["search", "summary", "package", "change_impact", "spelling", "full_ai", "consultation"]
 Color = Literal["blue", "teal", "green", "amber", "violet", "slate"]
 Icon = Literal["search", "summary", "package", "spellcheck", "scan", "settings", "wand"]
@@ -41,7 +42,7 @@ class ScenarioDraft(StrictModel):
     description: str = Field(default="", max_length=500)
     instruction: str = Field(default="", max_length=1800)
     operations: list[Operation] = Field(min_length=1, max_length=5)
-    formats: list[Format] = Field(min_length=1, max_length=3)
+    formats: list[Format] = Field(min_length=1, max_length=8)
     icon: Icon = "settings"
     color: Color = "slate"
 
@@ -50,6 +51,8 @@ class ScenarioDraft(StrictModel):
         ids = [operation.id for operation in self.operations]
         if len(set(ids)) != len(ids) or len(set(self.formats)) != len(self.formats):
             raise ValueError("Операции и форматы должны быть уникальными.")
+        if ids == ["change_impact"] and set(self.formats).issubset(CHANGE_IMPACT_FORMATS):
+            return self
         broad = any(key in ("search", "summary", "consultation") for key in ids)
         if (not broad and set(self.formats) != {"pdf"}) or ("pdf" not in self.formats and
                 any(key not in ("search", "summary", "consultation") for key in ids)):
@@ -166,6 +169,12 @@ class RunRequest(StrictModel):
     change_impact: ChangeImpactRoles | None = None
 
 
+class ImageRecognition(StrictModel):
+    engine: Literal["windows", "deepseek"]
+    state: Literal["ready", "partial", "empty", "failed"]
+    reason: str = ""
+
+
 class Attachment(StrictModel):
     id: DocumentId
     title: str
@@ -174,6 +183,7 @@ class Attachment(StrictModel):
     original_url: str
     mention: str
     reason: str | None = None
+    image_ocr: ImageRecognition | None = None
 
 
 @dataclass(frozen=True)
@@ -213,7 +223,20 @@ class XlsxLocation(BaseModel):
     table: str | None = None
 
 
-Location = Annotated[PdfLocation | DocxLocation | XlsxLocation, Field(discriminator="kind")]
+class TextLocation(BaseModel):
+    kind: Literal["text"] = "text"
+    line: int = Field(ge=1)
+    column: int = Field(ge=1)
+
+
+class ImageLocation(BaseModel):
+    kind: Literal["image"] = "image"
+    line: int = Field(ge=1)
+    column: int = Field(ge=1)
+    engine: Literal["windows", "deepseek"]
+
+
+Location = Annotated[PdfLocation | DocxLocation | XlsxLocation | TextLocation | ImageLocation, Field(discriminator="kind")]
 
 
 class CellValue(BaseModel):

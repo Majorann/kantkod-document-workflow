@@ -103,10 +103,32 @@ try {
     New-Item -ItemType Directory -Force -Path $local | Out-Null
     $venv = Join-Path $local 'venv'
     $venvPython = Join-Path $venv 'Scripts\python.exe'
-    if (!(Test-Path -LiteralPath $venvPython -PathType Leaf)) {
+    $venvReady = $false
+    if (Test-Path -LiteralPath $venvPython -PathType Leaf) {
+        try {
+            & $venvPython -c 'import sys; sys.exit(sys.version_info < (3,10))' 2>$null
+            $venvReady = $LASTEXITCODE -eq 0
+        } catch {
+            $venvReady = $false
+        }
+    }
+    if (!$venvReady) {
+        if (Test-Path -LiteralPath $venv) {
+            $localRoot = (Resolve-Path -LiteralPath $local).ProviderPath
+            $venvPath = (Resolve-Path -LiteralPath $venv).ProviderPath
+            if ($venvPath -ne (Join-Path $localRoot 'venv') -or
+                (Get-Item -LiteralPath $venv).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Не удалось безопасно заменить окружение Python: $venvPath"
+            }
+            $backupName = 'venv.backup-' + [guid]::NewGuid().ToString('N')
+            Rename-Item -LiteralPath $venvPath -NewName $backupName
+            Write-Host "[INFO] Прежнее окружение сохранено в $backupName"
+        }
+        Write-Host '[INFO] Создаю виртуальное окружение Python'
         & $python -m venv $venv
         if ($LASTEXITCODE -ne 0) { throw 'Не удалось создать виртуальное окружение Python.' }
     }
+    Write-Host '[INFO] Проверяю зависимости API'
     & $venvPython -m pip install --quiet --disable-pip-version-check -r (Join-Path $root 'backend\requirements.txt')
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось установить зависимости API.' }
 

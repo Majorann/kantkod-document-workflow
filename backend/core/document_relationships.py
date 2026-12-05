@@ -8,11 +8,11 @@ from .library import Document, DocumentCard
 
 
 ATTACHMENT = re.compile(r"\bприложение\s*[:—–]\s*(.*)$", re.I)
-KIND = r"приказ\w*|постановлени\w*|письм\w*"
+KIND = r"приказ\w*|постановлени\w*|письм\w*|указ\w*|распоряжени\w*"
 NUMBER = r"\d[\w/\-]*"
 REFERENCE = re.compile(
     rf"\b(?P<kind>{KIND})\b(?:[ \t]+[а-яё]+){{0,8}}?[ \t]+"
-    rf"(?:от\s+(?P<date_first>{DATE.pattern})\s*(?:г\.\s*)?№\s*(?P<number_last>{NUMBER})"
+    rf"(?:от\s+(?P<date_first>{DATE.pattern})\s*(?:(?:г\.|года)\s*)?№\s*(?P<number_last>{NUMBER})"
     rf"|№\s*(?P<number_first>{NUMBER})\s+от\s+(?P<date_last>{DATE.pattern}))",
     re.I,
 )

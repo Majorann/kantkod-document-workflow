@@ -1,5 +1,6 @@
 """ASGI acceptance tests with synthetic originals and a stubbed DeepSeek transport."""
 
+import base64
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import patch
+from xml.sax.saxutils import escape
 from zipfile import ZipFile
 
 import pypdfium2 as pdfium
@@ -23,6 +25,9 @@ from backend.core.library import get_library
 from backend.scenarios.office import P, R, S, W
 
 API = "/api/v1/scenarios"
+SYNTHETIC_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZsAAAAASUVORK5CYII="
+)
 
 
 def xml_namespace(value):
@@ -49,6 +54,13 @@ def word(text):
             f'<w:styles xmlns:w="{xml_namespace(W)}"><w:style w:type="paragraph" w:styleId="heading-local">'
             '<w:name w:val="Заголовок 1"/></w:style></w:styles>'
         ),
+    })
+
+
+def word_paragraphs(*paragraphs, extra=""):
+    body = "".join(f"<w:p><w:r><w:t>{escape(text)}</w:t></w:r></w:p>" for text in paragraphs)
+    return office_zip({
+        "word/document.xml": f'<w:document xmlns:w="{xml_namespace(W)}"><w:body>{body}{extra}</w:body></w:document>',
     })
 
 
@@ -169,6 +181,72 @@ class ScenarioApiTest(unittest.TestCase):
         run = self.wait(self.start(**payload))
         self.assertEqual(run["state"], "completed", run)
         return run["result"]
+
+    def test_txt_and_markdown_work_in_file_search_summary_and_consultation(self):
+        txt = "Приложение\r\n\r\nПорядок устанавливает срок в 15 календарных дней."
+        md = "# Правила\n\nПорядок устанавливает срок в 20 календарных дней."
+        first = self.upload("Порядок.txt", txt.encode("utf-16"))
+        second = self.upload("Правила.md", md.encode("utf-8-sig"))
+        ids = [first["id"], second["id"]]
+        for scenario in ("search", "summary", "consultation"):
+            with self.subTest(scenario=scenario):
+                result = self.result(scenario_id=scenario, document_ids=ids, query="Какой срок устанавливает порядок?")
+                excerpts = [source for source in result["sources"] if "календарных дней" in source["quote"]]
+                self.assertEqual({source["document_id"] for source in excerpts}, set(ids))
+                for source in excerpts:
+                    self.assertEqual(source["location"], {"kind": "text", "line": 3, "column": 1})
+                    self.assertEqual(self.client.get(source["original_url"]).status_code, 200)
+        self.json("POST", "/documents", 422, params={"filename": "binary.txt"}, content=b"\x00\x01")
+        self.json("POST", "/documents", 415, params={"filename": "invalid.png"}, content=b"not an image")
+
+    def test_image_local_ocr_has_original_and_citable_recognized_lines(self):
+        with patch("backend.scenarios.plain_files.recognize_image", return_value=[
+            "Порядок рассмотрения", "Срок ответа составляет тридцать дней.",
+        ]) as local:
+            doc = self.upload("Скан.png", SYNTHETIC_PNG)
+        local.assert_called_once()
+        self.assertEqual(doc["image_ocr"]["state"], "ready")
+        original = self.client.get(doc["original_url"])
+        self.assertEqual(original.content, SYNTHETIC_PNG)
+        self.assertEqual(original.headers["content-type"], "image/png")
+        self.assertTrue(original.headers["content-disposition"].startswith("inline"))
+        result = self.result(document_ids=[doc["id"]], query="Какой срок ответа?")
+        source = next(item for item in result["sources"] if "тридцать" in item["quote"])
+        self.assertEqual(source["location"], {"kind": "image", "line": 2, "column": 1, "engine": "windows"})
+        self.assertEqual(source["origin"], "ocr")
+
+    def test_image_cloud_ocr_requires_current_version_and_explicit_consent(self):
+        with patch("backend.scenarios.plain_files.recognize_image", return_value=[]):
+            doc = self.upload("Скан.png", SYNTHETIC_PNG)
+        endpoint = f'/documents/{doc["id"]}/image-ocr'
+        consent = {"approved": True, "version": doc["version"]}
+        self.assertEqual(doc["image_ocr"]["state"], "empty")
+        sample = {"page_count": 1, "pages": [{
+            "index": 0, "finish_reason": "length",
+            "text": "<｜ref｜>Срок ответа составляет сорок дней.<｜/ref｜><｜box｜>[[1,2,3,4]]<｜/box｜>",
+        }]}
+        env = {"DEEPSEEK_MODE": "live", "DEEPSEEK_DATA_TRANSFER_APPROVED": "true", "DEEPSEEK_API_KEY": "mock-key"}
+        with patch("backend.deepseek._post", return_value=sample) as transport:
+            self.json("POST", endpoint, 503, json=consent)
+            with patch.dict(os.environ, env):
+                self.json("POST", endpoint, 403, json={**consent, "approved": False})
+                self.json("POST", endpoint, 409, json={**consent, "version": "0" * 64})
+                transport.assert_not_called()
+                recognized = self.json("POST", endpoint, json=consent)
+                self.json("POST", endpoint, json=consent)
+        transport.assert_called_once()
+        path, wire, content_type = transport.call_args.args
+        self.assertEqual(path, "/v1/tools/ocr")
+        self.assertIn(SYNTHETIC_PNG, wire)
+        self.assertIn(b"filename=\"image.png\"", wire)
+        self.assertIn(b"text_recognition", wire)
+        self.assertTrue(content_type.startswith("multipart/form-data; boundary="))
+        self.assertEqual(recognized["image_ocr"]["state"], "partial")
+        result = self.result(document_ids=[doc["id"]], query="Какой срок ответа?")
+        source, = result["sources"]
+        self.assertEqual(source["quote"], "Срок ответа составляет сорок дней.")
+        self.assertEqual(source["location"]["engine"], "deepseek")
+        self.assertEqual(result["coverage"][0]["documents"][0]["state"], "partial")
 
     def test_scoped_search_same_titles_and_safe_source(self):
         first = self.upload("Инструкция.docx", word(
@@ -610,13 +688,63 @@ class ScenarioApiTest(unittest.TestCase):
         self.assertEqual(finding["code"], "change_impact_unchanged")
         self.assertEqual([source["document_id"] for source in result["sources"]], ["v-second", "v-first"])
 
+    def test_change_impact_accepts_word_instruction_and_cites_original(self):
+        impact = next(scenario for scenario in self.json("GET", "/catalog")["builtins"] if scenario["id"] == "change_impact")
+        self.assertEqual(impact["draft"]["formats"], ["pdf", "docx"])
+        duty = "Отдел готовит ответ на первичное обращение в течение 30 календарных дней со дня регистрации обращения."
+        original = word(duty)
+        guide = self.upload("Инструкция.docx", original)
+        payload = self.impact_inputs(["1. Текст инструкции."])
+        payload["document_ids"].append(guide["id"])
+        payload["change_impact"]["instruction_id"] = guide["id"]
+        result = self.result(**payload)
+        finding, = result["findings"]
+        self.assertEqual(finding["code"], "change_impact_outdated_deadline")
+        self.assertEqual(result["operations"][0]["state"], "completed")
+        self.assertEqual(result["ai"][0]["requests_attempted"], 0)
+        source = result["sources"][2]
+        self.assertEqual(source["quote"], duty)
+        self.assertEqual(source["version"], guide["version"])
+        self.assertEqual(source["location"]["kind"], "docx")
+        self.assertEqual(source["location"]["element"], "table_cell")
+        self.assertEqual(source["location"]["block_path"], [2, 1, 1, 1])
+        self.assertEqual(result["coverage"][0]["documents"][2]["format"], "docx")
+        self.assertEqual(self.client.get(source["original_url"]).content, original)
+
+    def test_change_impact_accepts_word_revisions_and_rejects_ambiguous_or_incomplete_word(self):
+        duty = "Отдел готовит ответ на первичное обращение в течение {} календарных дней со дня регистрации обращения."
+        before = self.upload("До.docx", word_paragraphs(duty.format(30)))
+        after = self.upload("После.docx", word_paragraphs("2. " + duty.format(15)))
+        valid = word_paragraphs("Заголовок", "7. " + duty.format(15))
+        ambiguous = word_paragraphs(duty.format(15), duty.format(30))
+        incomplete = word_paragraphs(duty.format(15), extra='<w:p><w:r><w:drawing/></w:r></w:p>')
+        conditional = word_paragraphs("При подаче через портал действуют следующие правила:", duty.format(15))
+        for original, code, reason in [
+            (valid, "change_impact_aligned", "п. 7"),
+            (ambiguous, "change_impact_needs_review", "несколько подходящих пунктов"),
+            (incomplete, "change_impact_needs_review", "вложенные объекты"),
+            (conditional, "change_impact_needs_review", "условия применения"),
+        ]:
+            with self.subTest(reason=reason):
+                guide = self.upload("Инструкция.docx", original)
+                result = self.result(
+                    scenario_id="change_impact", document_ids=[before["id"], after["id"], guide["id"]],
+                    change_impact={"old_revision_id": before["id"], "new_revision_id": after["id"], "instruction_id": guide["id"]},
+                )
+                finding, = result["findings"]
+                self.assertEqual(finding["code"], code)
+                self.assertIn(reason, finding["detail"])
+                self.assertTrue(all(source["location"]["kind"] == "docx" for source in result["sources"]))
+                if code == "change_impact_aligned":
+                    self.assertEqual(result["sources"][2]["location"]["block_path"], [2])
+
     def test_change_impact_requires_explicit_distinct_attachment_roles(self):
         payload = self.impact_inputs(["1. Текст инструкции."])
         roles = payload.pop("change_impact")
         self.json("POST", "/runs", 422, json=payload)
         for invalid in ({**roles, "instruction_id": roles["new_revision_id"]}, {**roles, "instruction_id": "other"}):
             self.json("POST", "/runs", 422, json={**payload, "change_impact": invalid})
-        other = self.upload("Инструкция.docx", word("Текст."))
+        other = self.upload("Инструкция.xlsx", workbook())
         payload["document_ids"].append(other["id"])
         self.json("POST", "/runs", 422, json={**payload, "change_impact": {**roles, "instruction_id": other["id"]}})
 

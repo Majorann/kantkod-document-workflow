@@ -1,140 +1,174 @@
-import { freshDocuments, runScenario, sendChat, waitForRecognition } from "./dokozavr-api.js";
+import { freshDocuments, getDocument, runScenario, searchLibrary, sendChat, waitForRecognition } from "./dokozavr-api.js";
+import { impactRoles, tasksPrompt } from "./scenario-fields.js";
 import { approveTransfer } from "./dokozavr-transfer.js";
 
-const legacyOperations = new Map([
-  ['all', 'full_ai'],
-  ['spell', 'spelling'],
-  ['links', 'package'],
-  ['logic', 'full_ai'],
-]);
+const instructionRole = impactRoles[2][0];
 
 export function createRequests({
-  addMessage, recentChatContext, notice, workflow, isUnavailable, setBusy, setPhase,
-  readComposer, clearText, documentLabel, hidePicker, chooseRoles, replaceDocuments,
+  addMessage, recentChatContext, accepts, canUseModel, currentId, currentScenario, documentLabel, editorInput,
+  hidePicker, inputIssue, isUnavailable, notice, readComposer, refreshRecognition,
+  replaceDocuments, roleFiles, scope, setBusy, setPhase, workflow,
 }) {
-  function noteProgress(progress) {
-    setPhase(progress?.total ? `Обрабатываю документы · ${progress.completed} / ${progress.total}` : 'Обрабатываю документы…');
+  function noteProgress(progress, prefix = '') {
+    const phases = {
+      extracting: 'Извлекаю текст', blocks: 'Проверяю блоки в DeepSeek',
+      cross_check: 'Сверяю между блоками', local: 'Обрабатываю документы', queued: 'Ожидаю запуска',
+    };
+    const label = prefix + (phases[progress?.phase] || 'Обрабатываю документы');
+    setPhase(progress?.total ? label + ' · ' + progress.completed + ' / ' + progress.total : label);
   }
 
-  function addResult(result, scenario, request) {
+  function addResult({ result, state }, scenario, request) {
     const text = result.markdown?.trim() || result.summary?.trim();
     if (!text) throw new Error('Ответ пуст. Нужна ручная сверка.');
-    addMessage(text, 'assistant', scenario?.name || 'Докозавр', scenario?.color, { result, request });
+    const documentNames = Object.fromEntries(readComposer().documents.map((doc) => [doc.id, documentLabel(doc)]));
+    addMessage(text, 'assistant', scenario?.name || 'Докозавр', scenario?.color, {
+      result, request, runState: state, documentNames,
+    });
   }
 
-  async function sendExcerpt(source, request) {
-    if (isUnavailable()) return;
+  async function sendExcerpt(sources, request) {
+    if (isUnavailable() || !canUseModel()) return;
     const question = request.query ? '\n\nЗапрос: ' + request.query : '';
+    const instructions = workflow.get(request.scenario_id)?.draft.instruction;
+    const excerpts = sources.map(({ title, quote }) => '«' + title + '»\n' + quote).join('\n\n');
     setBusy(true);
     try {
-      if (!await approveTransfer(`Отправить запрос и эту выдержку из «${source.title}»?\n\n${source.quote}${question}`)) return;
+      const preview = 'Отправить в DeepSeek перечисленные выдержки и их идентификаторы?\n\n' + excerpts + question
+        + (instructions ? '\n\nИнструкция сценария: ' + instructions : '');
+      if (!await approveTransfer(preview)) return;
       noteProgress();
-      const next = { ...request, permissions: { allow_model: true, excerpt_ids: [source.id] } };
+      const next = { ...request, permissions: { allow_model: true, excerpt_ids: sources.map(({ id }) => id) } };
       addResult(await runScenario(next, noteProgress), { name: 'DeepSeek' }, next);
     } catch (error) {
-      notice(error.message);
+      addMessage(error.message, 'assistant', 'DeepSeek');
     } finally {
       setBusy(false);
     }
   }
 
-  async function sendGeneralChat(text, scenario) {
-    const instruction = scenario && !scenario.isBuiltIn
-      ? [scenario.prompt, scenario.outputFormat, scenario.jurisdiction, scenario.sources].filter(Boolean).join('\n')
-      : '';
-    const content = [instruction, text].filter(Boolean).join('\n\n');
-    if (content.length > 4000) throw new Error('Сократите сообщение до 4000 символов вместе с инструкцией сценария.');
-    const history = recentChatContext();
-    const messages = [...history, { role: 'user', content }];
-    const preview = messages.map((message) => (message.role === 'user' ? 'Вы: ' : 'DeepSeek: ') + message.content).join('\n\n');
+  async function runImpactBatch(scenario) {
+    const [oldRevision, newRevision] = impactRoles.map(([role]) => roleFiles(role)[0].id);
+    const instructions = roleFiles(instructionRole);
+    const uploaded = new Map(readComposer().documents.map((doc) => [doc.id, doc]));
+    const name = (id) => documentLabel(uploaded.get(id));
+    const lines = impactRoles.flatMap(([role, label]) => roleFiles(role).map(({ id }) => label + ' · ' + name(id)));
+    addMessage(lines.join('\n'), 'user', scenario.name, scenario.color);
+    const revisionIds = [oldRevision, newRevision];
+    noteProgress();
+    const showRecognition = (prefix = '') => {
+      setPhase(prefix + 'Распознаю PDF…');
+    };
+    await waitForRecognition(revisionIds.filter((id) => uploaded.get(id).format === 'pdf'), () => showRecognition());
+    const revisions = await freshDocuments(revisionIds);
+    for (const [index, { id }] of instructions.entries()) {
+      const multiple = instructions.length > 1;
+      const prefix = multiple ? (index + 1) + ' / ' + instructions.length + ' · ' : '';
+      const resultScenario = multiple ? { ...scenario, name: scenario.name + ' · ' + name(id) } : scenario;
+      try {
+        noteProgress(undefined, prefix);
+        if (uploaded.get(id).format === 'pdf') await waitForRecognition([id], () => showRecognition(prefix));
+        const instruction = await getDocument(id);
+        const request = {
+          scenario_id: 'change_impact',
+          document_ids: [...revisionIds, id],
+          versions: Object.fromEntries([...revisions, instruction].filter(({ version }) => version)
+            .map((doc) => [doc.id, doc.version])),
+          change_impact: { old_revision_id: oldRevision, new_revision_id: newRevision, instruction_id: id },
+        };
+        addResult(await runScenario(request, (progress) => noteProgress(progress, prefix)), resultScenario, request);
+      } catch (error) {
+        addMessage(error.message, 'assistant', resultScenario.name, scenario.color);
+      }
+    }
+  }
+
+  async function runChat(text) {
+    const messages = [...recentChatContext(), { role: 'user', content: text }];
+    const preview = messages.map(({ role, content }) => (role === 'user' ? 'Вы: ' : 'DeepSeek: ') + content).join('\n\n');
     if (!await approveTransfer('Отправить в DeepSeek эти сообщения?\n\n' + preview)) return;
     setPhase('Жду ответ DeepSeek…');
     const reply = await sendChat(messages);
     if (!reply.text?.trim()) throw new Error('DeepSeek вернул пустой ответ.');
-    clearText();
-    addMessage(text, 'user', scenario?.name, scenario?.color, { generalChat: true });
-    addMessage(reply.text, 'assistant', 'DeepSeek', scenario?.color, { generalChat: true });
+    editorInput.value = '';
+    addMessage(text, 'user', 'Чат с DeepSeek', '', { generalChat: true });
+    addMessage(reply.text, 'assistant', 'DeepSeek', '', { generalChat: true });
   }
 
   async function run() {
-    if (isUnavailable()) return;
-    const { text, scenario, selected, documents, mentionIds, impact } = readComposer();
-    if (!text && !documents.length) return;
-    if (/(?:^|\s)[$@]\w*/u.test(text)) {
+    if (isUnavailable() || inputIssue()) return;
+    const { documents, mentionIds, summaryFormat } = readComposer();
+    const text = editorInput.hidden ? '' : editorInput.value.trim();
+    const scenario = currentScenario();
+    const id = currentId();
+    if (/(?:^|\s)[$@][\p{L}\d_-]*(?:\s|$)/u.test(text)) {
       notice('Выберите сценарий через $ или документ через @ из подсказок.');
       return;
-    }
-    const defaultOperation = documents.length && !scenario?.isBuiltIn ? (scenario ? 'summary' : 'search') : null;
-    const id = workflow.has(selected) ? selected : legacyOperations.get(selected) ?? defaultOperation;
-    if (scenario?.isBuiltIn && !id) {
-      notice('Для этой проверки нет серверного сценария. Выберите доступный сценарий через $.');
-      return;
-    }
-    if (id === 'change_impact') {
-      if (mentionIds.length) { notice('Уберите метки @ и назначьте три PDF по ролям.'); return; }
-      const choices = Object.values(impact);
-      if (choices.length !== 3 || new Set(choices).size !== 3 || choices.some((item) => !documents.some((doc) => item === doc.id))) {
-        chooseRoles();
-        return;
-      }
     }
     hidePicker();
     setBusy(true);
     try {
-      if (!documents.length && !id) { await sendGeneralChat(text, scenario); return; }
+      if (id === 'chat') { await runChat(text); return; }
+      if (id === 'change_impact') {
+        await runImpactBatch(scenario);
+        return;
+      }
+      if (id === 'search' && !documents.length) {
+        noteProgress();
+        const reply = await searchLibrary(text, false);
+        editorInput.value = '';
+        addMessage(text, 'user', scenario.name, scenario.color);
+        addMessage(reply.message, 'assistant', scenario.name, scenario.color, { libraryResult: { ...reply, query: text } });
+        return;
+      }
+
       const spec = workflow.get(id);
-      if (!spec) throw new Error('Каталог сценариев недоступен. Обновите страницу.');
-      if (!spec.available) throw new Error(spec.unavailable_reasons?.join(' ') || 'Сценарий недоступен.');
-      const requestedIds = id === 'change_impact' ? Object.values(impact) : mentionIds;
-      const scope = documents.filter(({ id }) => !requestedIds.length || requestedIds.includes(id));
-      if (scope.length < spec.min_documents || scope.length > spec.max_documents) {
-        throw new Error(`«${spec.draft.title}» требует документов: ${spec.min_documents}–${spec.max_documents}.`);
-      }
-      if (scope.length && !scope.some((doc) => spec.draft.formats.includes(doc.format))) {
-        throw new Error('Допустимые форматы: ' + spec.draft.formats.map((format) => format.toUpperCase()).join(', ') + '.');
-      }
-      if (id === 'search' && !text) throw new Error('Введите вопрос по документам.');
       const document_ids = documents.map(({ id }) => id);
+      const selected = scope();
+      const eligible = selected.filter(accepts);
+      const scopedIds = new Set(selected.map(({ id }) => id));
       if (id !== 'spelling') {
-        await waitForRecognition(scope.filter(({ format }) => format === 'pdf').map(({ id }) => id), () => {
+        await waitForRecognition(eligible.filter(({ format }) => format === 'pdf').map(({ id }) => id), () => {
           setPhase('Распознаю PDF…');
         });
       }
-      const fresh = await freshDocuments(document_ids);
-      replaceDocuments(fresh);
-      const scoped = fresh.filter((doc) => scope.some(({ id }) => id === doc.id));
+      const refreshed = await freshDocuments(document_ids);
+      replaceDocuments(refreshed);
+      const scoped = refreshed.filter(({ id }) => scopedIds.has(id));
       const permissions = {};
-      if (id === 'full_ai') {
-        const [pdf] = scoped;
+      let query = id === 'summary' && summaryFormat === 'tasks' ? [tasksPrompt, text].filter(Boolean).join('\n\n') : text;
+      if (id === 'search' && /^\d[\p{L}\d/-]*$/u.test(query) && !/^\d{4}-\d{2}-\d{2}$/.test(query)) query = '№' + query;
+      if (query.length > 4000) throw new Error('Сократите запрос с учётом настроек выбранного сценария до 4000 символов.');
+      if (spec.operations.some((operation) => operation.id === 'full_ai')) {
+        const pdf = scoped.find(({ format }) => format === 'pdf');
         if (!pdf?.version) throw new Error(pdf?.reason || 'Версия PDF недоступна.');
-        if (!await approveTransfer(`Отправить в DeepSeek доступный текст текущей версии «${documentLabel(pdf)}» и запрос?\n\n${text}`)) return;
+        const preview = 'DeepSeek получит весь доступный извлечённый текст PDF «' + documentLabel(pdf)
+          + '», номера страниц и идентификаторы фрагментов.\n\nВерсия: ' + pdf.version
+          + (query ? '\n\nЗапрос: ' + query : '') + (spec.draft.instruction ? '\n\nИнструкция сценария: ' + spec.draft.instruction : '');
+        if (!await approveTransfer(preview, pdf.original_url)) return;
         permissions.allow_model = true;
         permissions.full_text = { document_id: pdf.id, version: pdf.version, approved: true };
       }
       if (id === 'consultation' && !scoped.length) {
-        if (!text || text.length > 1000) throw new Error('Введите публичный вопрос длиной до 1000 символов.');
-        if (!await approveTransfer('Отправить этот публичный вопрос в веб-поиск DeepSeek?\n\n' + text)) return;
+        if (!await approveTransfer('В веб-поиск DeepSeek уйдёт этот публичный вопрос:\n\n' + text)) return;
         permissions.allow_web = true;
       }
-      const query = scenario && !scenario.isBuiltIn && !workflow.has(scenario.id)
-        ? [scenario.prompt, text].filter(Boolean).join('\n\n') : text;
-      if (query.length > 4000) throw new Error('Сократите запрос до 4000 символов.');
       const request = {
         scenario_id: id, query, document_ids, mention_ids: mentionIds, permissions,
         versions: Object.fromEntries(scoped.filter(({ version }) => version).map((doc) => [doc.id, doc.version])),
         ...(permissions.allow_web && { public_query: text }),
-        ...(id === 'change_impact' && { change_impact: impact }),
-        ...(scenario?.id === 'logic' && { parameters: [{ id: 'full_ai', categories: ['contradictions', 'ambiguity', 'references'] }] }),
       };
-      clearText();
-      const attachments = scoped.map((doc) => (mentionIds.includes(doc.id) ? '@' : '📎 ') + documentLabel(doc));
-      addMessage([text, ...attachments].filter(Boolean).join('\n'), 'user', scenario && '$' + scenario.name, scenario?.color);
+      if (!editorInput.hidden) editorInput.value = '';
+      const attachments = scoped.map((doc) => documentLabel(doc));
+      const title = scenario.name + (id === 'summary' && summaryFormat === 'tasks' ? ' · Таблица поручений' : '');
+      addMessage([text, ...attachments].filter(Boolean).join('\n'), 'user', title, scenario.color);
       noteProgress();
       addResult(await runScenario(request, noteProgress), scenario, request);
     } catch (error) {
       addMessage(error.message, 'assistant', 'Докозавр', scenario?.color);
     } finally {
       setBusy(false);
+      refreshRecognition();
     }
   }
 

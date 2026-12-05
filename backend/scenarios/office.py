@@ -292,7 +292,7 @@ def sheet_passages(package, workbook):
             yield OfficePassage(quote, XlsxLocation(sheet=sheet_name, cell=address, table=table), value)
 
 
-def read_office(path: Path, format: str) -> list[OfficePassage]:
+def read_office(path: Path, format: str, *, strict_word=False) -> list[OfficePassage]:
     try:
         if path.stat().st_size > MAX_FILE_BYTES:
             raise OfficeError("Размер документа Office превышает 20 МБ.")
@@ -302,6 +302,8 @@ def read_office(path: Path, format: str) -> list[OfficePassage]:
                 body = package.xml("word/document.xml").find(W + "body")
                 if body is None:
                     raise OfficeError("В Word отсутствует основная часть документа.")
+                if strict_word:
+                    check_word_deadline_coverage(body)
                 return package.collect(word_passages(body, heading_styles(package)))
             workbook = package.xml("xl/workbook.xml")
             if workbook.tag != S + "workbook":
@@ -311,3 +313,16 @@ def read_office(path: Path, format: str) -> list[OfficePassage]:
         raise
     except (OSError, ValueError, BadZipFile, OverflowError):
         raise OfficeError("Не удалось прочитать документ Office.") from None
+
+
+def check_word_deadline_coverage(body):
+    tags = {node.tag for node in body.iter()}
+    unsupported = (
+        (("ins", "del", "moveFrom", "moveTo", "pPrChange", "rPrChange"), "непринятые исправления"),
+        (("drawing", "pict", "object", "txbxContent", "altChunk", "subDoc"), "рисунки, текстовые поля или вложенные объекты"),
+        (("footnoteReference", "endnoteReference"), "сноски"),
+        (("vanish", "webHidden"), "скрытый текст"),
+    )
+    for names, reason in unsupported:
+        if not tags.isdisjoint(W + name for name in names):
+            raise OfficeError(f"В Word обнаружены {reason}. Нужна ручная сверка полного текста.")

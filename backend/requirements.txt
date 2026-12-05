@@ -5,3 +5,4 @@ pyspellchecker==0.9.1
 python-dotenv==1.2.1
 uvicorn==0.39.0
 defusedxml==0.7.1
+docxtpl==0.20.2

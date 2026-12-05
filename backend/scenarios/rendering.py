@@ -46,6 +46,12 @@ def location(source: Source):
         path = ".".join(str(part) for part in loc.block_path)
         element = {"paragraph": "абзац", "heading": "заголовок", "table_cell": "ячейка таблицы"}[loc.element]
         return f"раздел {loc.section}, {element} {path}"
+    if loc.kind in ("text", "image"):
+        address = f"строка {loc.line}" + (f", позиция {loc.column}" if loc.column > 1 else "")
+        if loc.kind == "image":
+            engine = "DeepSeek" if loc.engine == "deepseek" else "Windows"
+            return f"OCR {engine}, {address}"
+        return address
     return f"{loc.sheet}!{loc.cell}"
 
 

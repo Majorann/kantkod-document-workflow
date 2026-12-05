@@ -20,7 +20,8 @@ if ($null -eq $engine) {
     throw 'Install the Russian OCR language in Windows.'
 }
 
-$images = Get-ChildItem -LiteralPath $env:KANTKOD_OCR_IMAGES -File -Filter 'page-*.png' | Sort-Object Name
+$images = Get-ChildItem -LiteralPath $env:KANTKOD_OCR_IMAGES -File -Filter 'page-*.*' |
+    Where-Object { $_.Extension -in '.png', '.jpg', '.jpeg' } | Sort-Object Name
 $pages = foreach ($image in $images) {
     $file = Complete-WinRT (
         [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]::GetFileFromPathAsync($image.FullName)
@@ -32,6 +33,10 @@ $pages = foreach ($image in $images) {
         $decoder = Complete-WinRT (
             [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]::CreateAsync($stream)
         ) ([Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime])
+        if ($decoder.PixelWidth -gt 8192 -or $decoder.PixelHeight -gt 8192 -or
+            [long]$decoder.PixelWidth * $decoder.PixelHeight -gt 20000000) {
+            throw 'The image is too large for local OCR.'
+        }
         $bitmap = Complete-WinRT ($decoder.GetSoftwareBitmapAsync()) (
             [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
         )

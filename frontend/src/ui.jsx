@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 
 import { libraryUrl, readJson, sendJson } from "./http.js";
 
-export { libraryUrl, readJson, sendJson } from "./http.js";
+export { libraryUrl, readJson, searchLibrary, sendJson } from "./http.js";
 
 export function pdfLabel(title) {
   return /\.pdf$/i.test(title) ? title : `${title}.pdf`;
@@ -46,15 +46,6 @@ export function useResource(path, revision) {
   }, []);
 
   return { data: dataRevision === revision ? data : null, setData, error, retry };
-}
-
-export function searchLibrary(question, allowModel, documentId) {
-  const bareNumber = question.length < 400 && /^\d[\p{L}\d/-]*$/u.test(question) && !/^\d{4}-\d{2}-\d{2}$/.test(question);
-  return sendJson(`${libraryUrl}/search`, "POST", {
-    question: bareNumber ? `№${question}` : question,
-    allow_model: allowModel,
-    document_id: documentId,
-  });
 }
 
 export function DocumentDate({ date }) {

@@ -32,6 +32,8 @@ async def staged_upload(request: Request, directory: Path, limit: int, label: st
                 if len(header) == len(magic) and header != magic:
                     raise HTTPException(415, invalid)
                 temporary.write(chunk)
+        if not size and not magic:
+            raise HTTPException(422, "Файл пуст.")
         if len(header) != len(magic):
             raise HTTPException(415, invalid)
         yield path

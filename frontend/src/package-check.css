@@ -80,6 +80,13 @@
 .package-relationship-content { display: grid; gap: var(--space-3); margin-block-start: var(--space-2); }
 .package-skipped-pages { margin-block-start: var(--space-2); }
 
+.checklist-document > summary, .checklist-group > summary { font-weight: 600; }
+.checklist-group { padding-inline-start: var(--space-3); }
+.checklist-group .package-relationship-content { gap: var(--space-2); }
+.checklist-row { border-block-start: 1px solid var(--line); padding-block-start: var(--space-2); }
+.checklist-row .check-status { font-weight: 500; }
+.checklist-bases { margin: 0; padding-inline-start: var(--space-5); overflow-wrap: anywhere; }
+
 @media (max-width: 40rem) {
   .package-check select { font-size: 1rem; }
   .package-check .inventory-documents li { padding-inline: 0; }

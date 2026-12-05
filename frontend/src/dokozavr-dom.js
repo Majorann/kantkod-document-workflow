@@ -6,3 +6,16 @@ export function icon(key){const ns='http://www.w3.org/2000/svg',s=document.creat
 
 
 export const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const fileLabels = {
+  pdf: 'PDF', docx: 'W', doc: 'W', xlsx: 'X', xls: 'X', txt: 'TXT',
+  md: 'MD', markdown: 'MD', png: 'PNG', jpg: 'JPG', jpeg: 'JPG',
+};
+
+export function fileIcon(format) {
+  const type = String(format || '').toLowerCase();
+  const badge = el('span', fileLabels[type] || 'FILE', 'file-type-icon');
+  badge.dataset.format = type;
+  badge.setAttribute('aria-hidden', 'true');
+  return badge;
+}

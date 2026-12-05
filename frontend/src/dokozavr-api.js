@@ -3,15 +3,24 @@ import { libraryUrl, readJson, sendJson } from "./http.js";
 const api = "/api/v1/scenarios";
 const finalStates = new Set(["completed", "failed", "cancelled"]);
 
+export { searchLibrary } from "./http.js";
+
+export const sendChat = (messages) => sendJson(api + "/chat", "POST", { messages, approved: true });
 export const loadCatalog = () => readJson(`${api}/catalog`);
+export const loadCustom = () => readJson(api + "/custom");
+export const saveScenario = (draft) => sendJson(api + "/custom", "POST", draft);
+export const updateScenario = (id, draft) => sendJson(`${api}/custom/${encodeURIComponent(id)}`, "PUT", draft);
+export const loadRecognition = () => readJson(libraryUrl + "/ocr");
 export const loadLibrary = () => readJson(libraryUrl);
 export const getDocument = (id) => readJson(`${api}/documents/${encodeURIComponent(id)}`);
+export const recognizeImageWithDeepSeek = ({ id, version }) => sendJson(
+  `${api}/documents/${encodeURIComponent(id)}/image-ocr`, "POST", { version, approved: true },
+);
 export const queueRecognition = (id) => readJson(`${libraryUrl}/${encodeURIComponent(id)}/ocr`, { method: "POST" });
 export const upload = (file) => readJson(`${api}/documents?filename=${encodeURIComponent(file.name)}`, {
   method: "POST",
   body: file,
 });
-export const sendChat = (messages) => sendJson(`${api}/chat`, "POST", { messages, approved: true });
 
 export async function freshDocuments(ids) {
   if (!ids.length) return [];
@@ -21,7 +30,7 @@ export async function freshDocuments(ids) {
 export async function waitForRecognition(ids, onWait) {
   if (!ids.length) return;
   for (let attempt = 0; attempt < 120; attempt += 1) {
-    const status = await readJson(`${libraryUrl}/ocr`);
+    const status = await loadRecognition();
     if (!ids.some((id) => id === status.active_id || status.queued_ids.includes(id))) return;
     onWait();
     await new Promise((resolve) => setTimeout(resolve, 1200));
@@ -36,8 +45,8 @@ export async function runScenario(body, onProgress) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     run = await readJson(`${api}/runs/${encodeURIComponent(run.id)}`);
   }
-  if (run.state === "failed" || !run.result) {
-    throw new Error(run.result?.errors?.[0]?.message || "Сценарий не вернул результат. Нужна ручная сверка.");
+  if (!run.result) {
+    throw new Error("Сценарий не вернул результат. Нужна ручная сверка.");
   }
-  return run.result;
+  return run;
 }

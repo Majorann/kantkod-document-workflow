@@ -15,6 +15,7 @@ const icons = {
   document: "M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6",
   completeness: "M6 3h8l4 4v14H6zM14 3v5h4m-9 7 2 2 4-4",
   packageCheck: "M8 3h10v13H8zM5 7v13h10M11 7h4m-4 4h4",
+  templates: "M6 3h8l4 4v14H6zM14 3v5h4M12 11v6m-3-3h6",
   filter: "M4 6h16M7 12h10M10 18h4",
   plus: "M12 5v14M5 12h14",
   chevron: "m9 6 6 6-6 6",
@@ -96,7 +97,8 @@ export function Sidebar({ page, threadId, library, cases, chats, allowModel, onA
   const searching = page.section === "search";
   const checking = page.section === "completeness";
   const checkingPackage = page.section === "package-check";
-  const railSection = checkingPackage ? "package-check" : checking ? "checking" : searching ? "search" : inventory ? "cases" : "library";
+  const creating = page.section === "templates";
+  const railSection = creating ? "templates" : checkingPackage ? "package-check" : checking ? "checking" : searching ? "search" : inventory ? "cases" : "library";
   const resource = inventory ? cases : library;
   const rubricIds = rubricFilter === "*" ? null : new Set(
     rubricFilter === "" ? (rubrics ?? []).flatMap((rubric) => rubric.document_ids) :
@@ -237,6 +239,10 @@ export function Sidebar({ page, threadId, library, cases, chats, allowModel, onA
           <a className="rail-control" href="#/package-check" aria-label="Проверить комплект" title="Проверить комплект"
             aria-current={checkingPackage ? "page" : undefined} onClick={selectItem}>
             <Icon name="packageCheck" /><span className="rail-label">Проверить комплект</span>
+          </a>
+          <a className="rail-control" href="#/templates" aria-label="Создать документ" title="Создать документ"
+            aria-current={creating ? "page" : undefined} onClick={selectItem}>
+            <Icon name="templates" /><span className="rail-label">Создать документ</span>
           </a>
         </div>
         <button className="rail-control rail-settings" type="button" popoverTarget="sidebar-settings"

@@ -11,12 +11,14 @@ from ..core.analysis_history import review_version
 from ..core.document_search import Excerpt
 from ..core.library import Document, generated_ocr_path, library_path, scenario_uploads_path
 from ..core.ocr import check_interrupted
-from .models import Attachment, DocumentCoverage, Format, Location, PdfLocation, SkippedPage, Source
+from .models import Attachment, DocumentCoverage, Format, ImageLocation, Location, PdfLocation, SkippedPage, Source, TextLocation
 from .office import MAX_FILE_BYTES, OfficeError, read_office
+from .plain_files import IMAGE_TYPES, MAX_PASSAGES, TEXT_TYPES, ImageReading, TextFileError, image_reading_path, read_image_result, read_text_file
 
 MAX_PDF_PAGES = 2_000
 MAX_PDF_TEXT = 5_000_000
 MAX_PDF_FRAGMENTS = 60_000
+ATTACHMENT_FORMATS = {"docx", "xlsx", *TEXT_TYPES, *IMAGE_TYPES}
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,7 @@ class Selected:
     path: Path
     pdf: Document | None
     stamps: tuple[tuple[Path, tuple[int, ...] | None], ...]
+    image_reading: ImageReading | None = None
 
     def unchanged(self):
         return all(stamp(path) == old for path, old in self.stamps)
@@ -57,12 +60,12 @@ def stamp(path):
         return None
 
 
-def office_directory() -> Path:
+def attachment_directory() -> Path:
     return scenario_uploads_path() / "office"
 
 
-def office_paths(ids):
-    directory = office_directory()
+def attachment_paths(ids):
+    directory = attachment_directory()
     remaining = set(ids)
     if not remaining or not directory.is_dir():
         return {}
@@ -70,7 +73,8 @@ def office_paths(ids):
     for path in directory.iterdir():
         upload_id, separator, title = path.stem.partition("_")
         document_id = f"upload-{upload_id}"
-        if separator and title and document_id in remaining and path.suffix in (".docx", ".xlsx") and path.is_file():
+        if (separator and title and document_id in remaining
+                and path.suffix[1:] in ATTACHMENT_FORMATS and path.is_file()):
             found[document_id] = path
             remaining.remove(document_id)
             if not remaining:
@@ -86,6 +90,8 @@ def select(document_id, pdf: Document | None, path: Path) -> Selected:
     if pdf:
         paths.append(generated_ocr_path(document_id))
         paths.extend(library_path().parent / item for item in (pdf.entry.ocr, pdf.entry.appendix_check) if item)
+    if format in IMAGE_TYPES:
+        paths.append(image_reading_path(document_id))
     stamps = tuple((item, stamp(item)) for item in paths)
     version = None
     reason = None
@@ -98,7 +104,7 @@ def select(document_id, pdf: Document | None, path: Path) -> Selected:
             version = sha256(f"{original}:{evidence}".encode()).hexdigest()
         else:
             if path.stat().st_size > MAX_FILE_BYTES:
-                raise OfficeError("Размер документа Office превышает 20 МБ.")
+                raise OfficeError("Размер файла превышает 20 МБ.")
             with path.open("rb") as stream:
                 digest = sha256()
                 for block in iter(lambda: stream.read(1024 * 1024), b""):
@@ -111,12 +117,14 @@ def select(document_id, pdf: Document | None, path: Path) -> Selected:
     except OSError:
         version = None
         reason = "Оригинал недоступен или изменился во время чтения."
+    reading = read_image_result(document_id, version) if version and format in IMAGE_TYPES else None
     card = Attachment(
         id=document_id, title=title, format=format, version=version,
         original_url=f"{base}?version={version}" if version else base,
         mention="@{" + document_id + "}", reason=reason,
+        image_ocr=reading.status if reading else None,
     )
-    return Selected(card, path, pdf, stamps)
+    return Selected(card, path, pdf, stamps, reading)
 
 
 def make_source(document: Selected, location: Location, quote: str, origin, cell_value=None):
@@ -190,6 +198,21 @@ def read_pdf(text: Text, cancel: Event):
             )
 
 
+def read_lines(text: Text, lines: list[str], cancel: Event, engine=None) -> None:
+    for number, line in enumerate(lines, start=1):
+        check_interrupted(cancel)
+        for offset in range(0, len(line), 1000):
+            part = line[offset:offset + 1000]
+            if not part.strip():
+                continue
+            if len(text.sources) >= MAX_PASSAGES:
+                text.reason = "Превышен лимит фрагментов. Доступна только часть текста."
+                return
+            location = (ImageLocation(line=number, column=offset + 1, engine=engine)
+                        if engine else TextLocation(line=number, column=offset + 1))
+            text.sources.append(make_source(text.document, location, part, "ocr" if engine else "native_text"))
+
+
 def extract(document: Selected, cancel: Event) -> Text:
     text = Text(document)
     if not document.card.version:
@@ -198,13 +221,22 @@ def extract(document: Selected, cancel: Event) -> Text:
     try:
         if document.pdf:
             read_pdf(text, cancel)
+        elif document.card.format in TEXT_TYPES:
+            read_lines(text, read_text_file(document.path).splitlines(), cancel)
+        elif document.card.format in IMAGE_TYPES:
+            reading = document.image_reading
+            if reading:
+                text.reason = reading.status.reason
+                read_lines(text, reading.lines, cancel, reading.status.engine)
+            else:
+                text.reason = "Для этой версии изображения нет результата OCR."
         else:
             text.sources.extend(make_source(document, part.location, part.quote, "structured", part.cell_value)
                                 for part in read_office(document.path, document.card.format))
-    except OfficeError as error:
+    except (OfficeError, TextFileError) as error:
         text.reason = str(error)
     except (OSError, ValueError, pdfium.PdfiumError):
-        text.reason = "Не удалось открыть оригинал PDF или прочитать текст."
+        text.reason = "Не удалось открыть оригинал или прочитать текст."
     if not document.unchanged():
         text.sources.clear()
         text.reason = "Документ изменился при извлечении текста. Обновите список прикреплений."

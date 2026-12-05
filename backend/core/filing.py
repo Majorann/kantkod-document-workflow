@@ -17,6 +17,13 @@ class CaseDefinition(BaseModel):
     title: str = Field(min_length=1)
     retention: str = Field(min_length=1)
     keywords: list[str] = Field(default_factory=list, exclude=True)
+    section_id: Optional[str] = Field(default=None, exclude=True)
+
+
+class NomenclatureSection(BaseModel):
+    id: str = Field(pattern=r"^[a-zA-Z0-9_-]+$")
+    index: str = Field(min_length=1)
+    title: str = Field(min_length=1)
 
 
 class CaseAssignment(BaseModel):
@@ -79,6 +86,16 @@ def nomenclature() -> dict[str, CaseDefinition]:
     if len(catalog) != len(cases):
         raise ValueError("В номенклатуре повторяется ID дела.")
     return catalog
+
+
+def nomenclature_sections() -> list[NomenclatureSection]:
+    path = library_path().with_name("nomenclature-sections.json")
+    if not path.is_file():
+        return []
+    sections = TypeAdapter(list[NomenclatureSection]).validate_json(path.read_text(encoding="utf-8-sig"))
+    if len({section.id for section in sections}) != len(sections):
+        raise ValueError("В номенклатуре повторяется ID раздела.")
+    return sections
 
 
 def case_store_path() -> Path:

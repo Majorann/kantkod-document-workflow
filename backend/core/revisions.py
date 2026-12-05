@@ -54,11 +54,16 @@ def compare_revisions(old: Document, new: Document) -> RevisionComparison:
     return compare_revision_lines(revision_lines(old), revision_lines(new))
 
 
+def revision_opcodes(before: list[str], after: list[str]):
+    return SequenceMatcher(
+        None, [" ".join(line.split()) for line in before], [" ".join(line.split()) for line in after],
+    ).get_opcodes()
+
+
 def compare_revision_lines(before: list[RevisionLine], after: list[RevisionLine]) -> RevisionComparison:
-    matching = SequenceMatcher(
-        None, [" ".join(line.text.split()) for line in before], [" ".join(line.text.split()) for line in after],
-    )
     return RevisionComparison(changes=[
         RevisionChange(kind=kind, before=before[start:stop], after=after[begin:end])
-        for kind, start, stop, begin, end in matching.get_opcodes() if kind != "equal"
+        for kind, start, stop, begin, end in revision_opcodes(
+            [line.text for line in before], [line.text for line in after],
+        ) if kind != "equal"
     ])

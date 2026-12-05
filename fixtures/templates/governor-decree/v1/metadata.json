@@ -1,0 +1,8 @@
+{
+  "id": "governor-decree",
+  "version": "v1",
+  "title": "Указ",
+  "filename": "template.docx",
+  "model": "regional-act",
+  "demo": true
+}

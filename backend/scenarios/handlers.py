@@ -136,6 +136,8 @@ def passage_group(source: Source):
         return loc.page, source.origin
     if loc.kind == "docx":
         return loc.section, loc.block_path[0]
+    if loc.kind in ("text", "image"):
+        return loc.kind
     return loc.sheet, loc.cell.lstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 
 
@@ -357,6 +359,8 @@ def summary_group(source):
         return loc.sheet, loc.cell.lstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
     if loc.kind == "docx" and loc.element == "table_cell":
         return loc.section, tuple(loc.block_path[:-2])
+    if loc.kind in ("text", "image"):
+        return loc.kind
     return source.id
 
 
@@ -429,7 +433,7 @@ def summary(context, operation, texts, output):
             if candidates:
                 source = max(candidates, key=lambda source: len(terms & keywords(source.quote))) if terms else candidates[0]
                 group = grouped[summary_group(source)]
-                if source.location.kind == "pdf":
+                if source.location.kind in ("pdf", "text", "image"):
                     position = group.index(source)
                     neighbors = group[max(0, position - 1):position] + group[position + 1:position + 3]
                 else:

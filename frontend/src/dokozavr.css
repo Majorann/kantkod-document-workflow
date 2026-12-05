@@ -1,4 +1,4 @@
-#composer { position: relative; }
+#composer { position: relative; border-radius: 22px; }
 .composer-picker {
   position: absolute;
   z-index: 4;
@@ -30,7 +30,7 @@
   border-color: #676273;
   background: #272530;
 }
-.composer-picker button:is(:hover, :focus-visible) { background: #423c51; }
+#composer .composer-picker button:is(:hover, :focus-visible) { background: #423c51; }
 .composer-picker label { display: block; margin: 6px 8px; }
 .dokozavr-sources { margin-top: 12px; }
 .dokozavr-sources ul { padding-inline-start: 1.25em; }
@@ -66,6 +66,194 @@
 }
 #transfer-consent form { display: flex; justify-content: flex-end; gap: 8px; }
 
+#composer .scenario-fields {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 8px;
+  padding: 6px 9px;
+}
+.composer-actions, .composer-submit { display: flex; align-items: center; gap: 8px; }
+.composer-actions { justify-content: space-between; }
+#scenario-issue, .attachment-issue { color: #e5c4bd; font-size: .85rem; }
+#scenario-issue:empty, #scenario-options:empty, #composer #chips:empty { display: none; }
+#scenario-options { display: flex; gap: 8px; flex-wrap: wrap; }
+.summary-formats { display: inline-flex; flex-wrap: wrap; gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: 12px; }
+#composer .summary-formats button { width: auto; height: auto; min-height: 34px; padding: 5px 10px; border-radius: 8px; font-size: .875rem; }
+#composer .summary-formats button[aria-pressed="true"] { background: #d3cfdf; color: #26232e; }
+#work:has(.impact-timeline) #welcome { visibility: hidden; }
+.impact-timeline {
+  --time-width: 121px;
+  --time-gap: 22px;
+  display: grid;
+  gap: 7px;
+  width: 100%;
+  max-height: min(230px, 42dvh);
+  overflow: auto;
+  margin: 0;
+  padding: 2px 6px 2px 0;
+  list-style: none;
+}
+.impact-event {
+  display: grid;
+  grid-template-columns: var(--time-width) minmax(0, 1fr);
+  gap: var(--time-gap);
+  align-items: start;
+  position: relative;
+}
+.impact-event::before, .impact-event::after {
+  content: '';
+  position: absolute;
+  left: calc(var(--time-width) + var(--time-gap) / 2);
+  transform: translateX(-50%);
+}
+.impact-event:not(:last-child)::before {
+  top: 19px;
+  bottom: -27px;
+  width: 1px;
+  background: #9287a5a8;
+}
+.impact-event::after {
+  top: 16px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #c8b9e2;
+}
+.impact-time {
+  padding-top: 11px;
+  color: #cec7db;
+  font-size: .75rem;
+  line-height: 1.4;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.impact-card {
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #ffffff08;
+  font-size: .82rem;
+}
+.impact-card-heading, .impact-files li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
+}
+.impact-card-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+#composer .impact-timeline button {
+  display: grid;
+  width: auto;
+  min-width: 30px;
+  height: auto;
+  min-height: 30px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #ffffff07;
+  font-size: .78rem;
+}
+#composer #add-instruction-field { font-size: 1.08rem; line-height: 1; }
+#composer .impact-timeline button:hover:enabled { background: #ffffff15; }
+.impact-files { margin: 3px 0 0; padding: 0; list-style: none; }
+.impact-files li { padding: 4px 0; border-top: 1px solid var(--line); }
+.impact-card strong, .impact-files li div { min-width: 0; overflow-wrap: anywhere; }
+.impact-files small { display: block; color: #c7c2d1; font-size: .72rem; }
+.impact-files small:empty { display: none; }
+#composer #chips { margin: 0; max-height: 100px; overflow: auto; }
+#composer .chip { max-width: 100%; }
+#composer .chip span { min-width: 0; overflow-wrap: anywhere; }
+#composer .chip small { color: #dbd3e2; overflow-wrap: anywhere; }
+.file-type-icon { display: inline-grid; place-items: center; flex: none; width: 23px; height: 27px; border: 1px solid currentColor; border-radius: 4px; color: #c9c4d2; font-size: 8px; font-weight: 750; line-height: 1; }
+.file-type-icon[data-format="pdf"] { color: #e39b9b; background: #d65b5b1c; }
+.file-type-icon:is([data-format="doc"], [data-format="docx"]) { color: #9ab8e9; background: #5689db1c; font-size: 13px; }
+.file-type-icon:is([data-format="xls"], [data-format="xlsx"]) { color: #8fc9a3; background: #4aab701c; font-size: 13px; }
+.file-type-icon[data-format="txt"] { color: #c9c4d2; background: #c9c4d21c; }
+.file-type-icon:is([data-format="md"], [data-format="markdown"]) { color: #b7a3e6; background: #a68bdc1c; }
+.file-type-icon:is([data-format="png"], [data-format="jpg"], [data-format="jpeg"]) { color: #e4be87; background: #d7a4551c; }
+.impact-file-label { display: flex; align-items: center; gap: 7px; }
+#composer textarea { width: 100%; min-height: 40px; padding: 8px 5px; }
+#composer textarea::placeholder { color: #b7b2c2; }
+#composer button:is(#quick-scenario, #attach, #send) {
+  display: inline-flex;
+  justify-content: center;
+  width: auto;
+  height: auto;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  text-align: center;
+}
+#composer :is(#quick-scenario, #attach) { border: 1px solid var(--line); background: #ffffff08; }
+#composer button:is(#attach, #send) { width: 40px; height: 40px; padding: 0; border-radius: 50%; }
+#composer :is(#quick-scenario, #attach):hover:enabled { background: #ffffff14; }
+#composer #send:disabled { background: #a7a2b3; color: #24212b; opacity: .7; }
+#composer button:focus-visible { outline: 2px solid #d5c0ff; outline-offset: 2px; }
+#composer [hidden] { display: none !important; }
+#file-drop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  pointer-events: none;
+  color: #f3efff;
+  background: #131219a8;
+  backdrop-filter: blur(7px);
+}
+#file-drop[hidden] { display: none; }
+.file-drop-zone {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 12px 4px;
+  padding: 8px;
+  border: 1px dashed #ffffff47;
+  border-radius: 18px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.file-drop-zone:first-child { margin-left: 12px; }
+.file-drop-zone:last-child { margin-right: 12px; }
+.file-drop-zone strong { font-size: clamp(.85rem, 3vw, 1.5rem); }
+.file-drop-zone span { font-size: clamp(.75rem, 2vw, 1rem); }
+.file-drop-zone.is-target { border-color: #d5c0ff; background: #b49bff29; }
+.dokozavr-sources { white-space: normal; overflow-wrap: anywhere; }
+.dokozavr-sources p, .dokozavr-sources details { margin-block: 6px; }
+.dokozavr-sources .analysis-state { color: #d7d1e4; font-size: .87em; }
+.dokozavr-sources .result-status, .finding-status { color: #eccbc3; }
+.dokozavr-result-table { overflow: auto; }
+.dokozavr-result-table table { width: 100%; border-collapse: collapse; text-align: left; }
+.dokozavr-result-table :is(th, td) { border: 1px solid #676273; padding: 6px 9px; vertical-align: top; min-width: 6.5rem; }
+.dokozavr-result-table td ul { margin: 0; padding: 0; list-style: none; }
+#transfer-original { display: inline-block; color: #d5c0ff; margin-bottom: 12px; }
+#transfer-original[hidden] { display: none; }
+#transfer-image { display: block; max-width: 100%; max-height: 36dvh; margin: 0 0 8px; object-fit: contain; }
+#transfer-image[hidden] { display: none; }
+#composer .chip { padding: 4px 8px; border-radius: 12px; }
+#composer .chip button { width: 26px; height: 26px; padding: 0; }
+#composer .chip .image-ocr-action { width: auto; height: auto; min-height: 26px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 8px; }
+#composer .chip a { min-width: 0; color: inherit; overflow-wrap: anywhere; }
+#composer .chip .glyph { width: 16px; height: 16px; }
+#composer .chip small { font-size: .73rem; }
+.conversation #log { padding-bottom: 10px; }
+@media (max-width: 650px) {
+  #composer .scenario-fields { padding: 5px; }
+  .impact-timeline { --time-width: 65px; --time-gap: 16px; }
+  .bubble { max-width: 100%; }
+}
+#composer .scope-reset { width: auto; height: auto; padding: 4px 8px; border-radius: 9px; font-size: .8rem; }
+.attachment-issue { flex-basis: 100%; }
+@media (max-width: 650px) {
+  .composer-actions { flex-wrap: wrap; }
+  .composer-submit { margin-inline-start: auto; flex-wrap: wrap; justify-content: end; }
+}
 .earlier-messages {
   align-self: center;
   padding: 8px 14px;

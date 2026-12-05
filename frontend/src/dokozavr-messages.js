@@ -1,6 +1,6 @@
 import { $, el, button } from "./dokozavr-dom.js";
 import { hex } from "./dokozavr-presets.js";
-import { renderResultDetails } from "./dokozavr-sources.js";
+import { renderResult, renderLibraryResult } from "./dokozavr-result.js";
 
 // Optional structured output of the logic check. Only supplied relationships are drawn.
 function readLogicMap(raw) {
@@ -47,36 +47,41 @@ function logicMapView(data) {
   return box;
 }
 
-export function createMessageView({ sendExcerpt }) {
-  function renderMessage(m, registerMarkdown) {
-    const node = el('div', undefined, 'bubble' + (m.role === 'assistant' ? ' reply' : ''));
-    if (m.title) {
-      node.append(el('strong', m.role === 'assistant' ? m.title.replace(/^Dinocube(?= ·|$)/, 'Докозавр') : m.title));
-      node.style.setProperty('--accent', hex(m.color) ? m.color : '#bcb9c9');
-    }
-    if (Array.isArray(m.sections) && m.sections.length) {
-      for (const section of m.sections) {
-        const heading = el('strong', section.name);
-        heading.style.color = hex(section.color) ? section.color : '#bcb9c9';
-        node.append(heading, el('p', section.text));
+function renderMarkdown(text, registerMarkdown) {
+  const body = el('div', text, 'dokozavr-markdown');
+  import('./dokozavr-markdown.jsx').then(({ mountMarkdown }) => {
+    if (!body.isConnected) return;
+    const log = $('log');
+    const atEnd = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
+    registerMarkdown(mountMarkdown(body, text));
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  }).catch(() => { body.style.whiteSpace = 'pre-wrap'; });
+  return body;
+}
+
+export function createMessageView({ canUseModel, sendExcerpt, attachSearchResult }) {
+  return function renderMessage(m, registerMarkdown) {
+      const markdown = (text) => renderMarkdown(text, registerMarkdown);
+      const node = el('div', undefined, 'bubble' + (m.role === 'assistant' ? ' reply' : ''));
+      if (m.title) {
+        node.append(el('strong', m.role === 'assistant' ? m.title.replace(/^Dinocube(?= ·|$)/, 'Докозавр') : m.title));
+        node.style.setProperty('--accent', hex(m.color) ? m.color : '#bcb9c9');
       }
-    } else if (m.result || (m.generalChat && m.role === 'assistant')) {
-      const body = el('div', m.text, 'dokozavr-markdown');
-      node.append(body);
-      import('./dokozavr-markdown.jsx').then(({ mountMarkdown }) => {
-        if (!body.isConnected) return;
-        const log = $('log');
-        const atEnd = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
-        registerMarkdown(mountMarkdown(body, m.text));
-        if (atEnd) log.scrollTop = log.scrollHeight;
-      }).catch(() => { body.style.whiteSpace = 'pre-wrap'; });
-    } else {
-      node.append(document.createTextNode(m.text));
-    }
-    const map = readLogicMap(m.logicMap);
-    if (map) node.append(logicMapView(map));
-    if (m.result) node.append(renderResultDetails(m.result, m.request, sendExcerpt));
-    return node;
-  }
-  return renderMessage;
+      if (Array.isArray(m.sections) && m.sections.length) {
+        for (const section of m.sections) {
+          const heading = el('strong', section.name);
+          heading.style.color = hex(section.color) ? section.color : '#bcb9c9';
+          node.append(heading, el('p', section.text));
+        }
+      } else if ((!m.request && m.result) || (m.generalChat && m.role === 'assistant')) {
+        node.append(markdown(m.text));
+      } else if (!m.result) {
+        node.append(document.createTextNode(m.text));
+      }
+      const map = readLogicMap(m.logicMap);
+      if (map) node.append(logicMapView(map));
+      if (m.result) node.append(renderResult(m.result, m.request, m.runState, canUseModel() ? sendExcerpt : null, markdown, m.documentNames));
+      if (m.libraryResult) node.append(renderLibraryResult(m.libraryResult, attachSearchResult));
+      return node;
+  };
 }

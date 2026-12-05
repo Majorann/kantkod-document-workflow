@@ -2,6 +2,7 @@ import json
 import os
 from http.client import HTTPException, HTTPSConnection
 from typing import Any, Optional
+from uuid import uuid4
 
 from pydantic import BaseModel
 
@@ -201,7 +202,31 @@ def request_web(public_question: str, *, read_url: bool = False) -> dict[str, An
     }
 
 
-def _completion(body: dict[str, Any], *, timeout: int) -> dict[str, Any]:
+def request_image_ocr(data: bytes, format: str, *, approved: bool) -> tuple[str, bool]:
+    if not approved:
+        raise PermissionError("Image OCR requires consent for the specific original.")
+    if format not in ("png", "jpg", "jpeg") or not data or len(data) > 20 * 1024 * 1024:
+        raise ValueError("Invalid image for OCR.")
+    boundary = uuid4().hex
+    media_type = "image/png" if format == "png" else "image/jpeg"
+    fields = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="purpose"\r\n\r\ntext_recognition\r\n'
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="image.{format}"\r\n'
+        f'Content-Type: {media_type}\r\n\r\n'
+    ).encode("ascii")
+    response = _post("/v1/tools/ocr", fields + data + f"\r\n--{boundary}--\r\n".encode("ascii"),
+                     f"multipart/form-data; boundary={boundary}", timeout=190)
+    pages = response.get("pages")
+    if response.get("error") or response.get("page_count") != 1 or not isinstance(pages, list) or len(pages) != 1:
+        raise IncompleteModelResponse("DeepSeek did not return one recognized image.")
+    page = pages[0]
+    if (not isinstance(page, dict) or page.get("index") != 0
+            or not isinstance(page.get("text"), str) or page.get("finish_reason") not in ("stop", "length")):
+        raise IncompleteModelResponse("DeepSeek returned invalid OCR data.")
+    return page["text"], page["finish_reason"] == "length"
+
+
+def _post(path: str, body: bytes, content_type: str, *, timeout: int) -> dict[str, Any]:
     mode = os.getenv("DEEPSEEK_MODE")
     if mode != "live":
         raise ValueError("DEEPSEEK_MODE must be mock or live.")
@@ -215,9 +240,9 @@ def _completion(body: dict[str, Any], *, timeout: int) -> dict[str, Any]:
     try:
         connection.request(
             "POST",
-            "/chat/completions",
-            body=json.dumps(body).encode("utf-8"),
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+            path,
+            body=body,
+            headers={"Authorization": f"Bearer {key}", "Content-Type": content_type},
         )
         response = connection.getresponse()
         if response.status != 200:
@@ -231,9 +256,20 @@ def _completion(body: dict[str, Any], *, timeout: int) -> dict[str, Any]:
         connection.close()
 
     try:
-        choice = json.loads(raw_response)["choices"][0]
+        data = json.loads(raw_response)
+        if not isinstance(data, dict):
+            raise TypeError()
+    except (ValueError, TypeError):
+        raise IncompleteModelResponse("DeepSeek returned an invalid response.") from None
+    return data
+
+
+def _completion(body: dict[str, Any], *, timeout: int) -> dict[str, Any]:
+    data = _post("/chat/completions", json.dumps(body).encode("utf-8"), "application/json", timeout=timeout)
+    try:
+        choice = data["choices"][0]
         if choice["finish_reason"] == "stop" and isinstance(choice["message"], dict):
             return choice["message"]
-    except (KeyError, IndexError, TypeError, UnicodeError, json.JSONDecodeError):
+    except (KeyError, IndexError, TypeError):
         pass
     raise IncompleteModelResponse("DeepSeek did not return a complete answer.")

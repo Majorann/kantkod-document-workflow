@@ -1,10 +1,10 @@
 from typing import get_args
 
 from .. import deepseek
-from .models import Catalog, CatalogScenario, Color, Format, Icon, Operation, OperationInfo, ScenarioDraft
+from .models import CHANGE_IMPACT_FORMATS, Catalog, CatalogScenario, Color, Format, Icon, Operation, OperationInfo, ScenarioDraft
 
 MAX_DOCUMENTS = 20
-FORMATS: list[Format] = ["pdf", "docx", "xlsx"]
+FORMATS: list[Format] = ["pdf", "docx", "xlsx", "txt", "md", "png", "jpg", "jpeg"]
 MODEL_REASON = "Нужны живой DeepSeek, ключ и глобальное разрешение передачи данных."
 CATEGORIES = {
     "contradictions": "Внутренние смысловые противоречия",
@@ -33,7 +33,8 @@ SPECS = {
 BUILTINS = {
     key: ScenarioDraft(
         title=title, description=description, operations=[Operation(id=key)],
-        formats=FORMATS if key in ("search", "summary", "consultation") else ["pdf"], icon=icon, color=color,
+        formats=(FORMATS if key in ("search", "summary", "consultation")
+                 else list(CHANGE_IMPACT_FORMATS) if key == "change_impact" else ["pdf"]), icon=icon, color=color,
     )
     for key, (title, description, icon, color) in SPECS.items()
 }

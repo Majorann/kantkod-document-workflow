@@ -51,12 +51,12 @@
     align-items: center; gap: 12px; padding: 8px 14px; white-space: nowrap; border-radius: 16px;
   }
   .arrow {
-    display: grid; place-items: center; width: 34px; height: 43px; border-radius: 22px;
-    background: linear-gradient(155deg, #f8ecff14, #eee4fe03);
-    border: 1px solid #b7a9c24f; transition: transform .24s, border-color .24s;
+    display: grid; place-items: center; width: 34px; height: 43px;
+    transition: transform .24s;
   }
   .arrow svg { width: 18px; height: 18px }
-  .entry:hover .arrow { transform: translateY(-4px); border-color: #dbd3e6ba }
+  .entry:hover .arrow { transform: translateY(-4px) }
+  .entry:active { transform: translateX(-50%) scale(.97) }
   .hint { color: #cec6da; font-size: clamp(12px,.95vw,15px); line-height: 1.5; letter-spacing: .015em }
   .touch-hint { display: none }
   @media (max-aspect-ratio: 4/5) {
@@ -126,6 +126,9 @@
 button,input,textarea,select{font:inherit;color:inherit}button{border:0;background:transparent;transition:background .19s,transform .19s;color:inherit}button:hover{background:#ffffff0c}button:active{transform:scale(.97)}button:disabled{opacity:.42;cursor:default}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid #b1aec5;outline-offset:-2px}svg.glyph{width:20px;height:20px;flex:none}h2,p{margin:0}h2{font-size:20px;font-weight:550;letter-spacing:-.035em}*{scrollbar-width:thin;scrollbar-color:#ffffff30 transparent}
 #work{position:fixed;inset:0;isolation:isolate;background:radial-gradient(ellipse at 68% 32%,#25253055,transparent 58%),linear-gradient(124deg,#131317,#1c1c24);color:#e6e4eb;overflow:hidden}.ambient{position:absolute;inset:0;z-index:-1;pointer-events:none;filter:blur(28px);opacity:.35}.ambient .art{z-index:0}.ambient img,.ambient .sculpture:before{animation:none}.glass,dialog{background:var(--glass);border:1px solid var(--line);box-shadow:inset 0 1px 0 #ffffff09,0 12px 40px #0003}
 #rail{position:absolute;z-index:3;left:0;top:50%;transform:translateY(-50%);width:50px;max-height:calc(100% - 122px);border-radius:0 20px 20px 0;display:flex;flex-direction:column;overflow:hidden;padding:7px 0;transition:width .36s var(--ease)}#rail.open{width:min(310px,calc(100vw - 20px))}.tool,.scenario{width:100%;display:flex;align-items:center;text-align:left;gap:12px;min-height:42px;padding:0 0 0 14px}.tool span,.scenario span{opacity:0;transition:opacity .2s;white-space:nowrap}#rail.open .tool span,#rail.open .scenario span{opacity:1}#railToggle{font-weight:600;margin-bottom:5px}.tools{border-top:1px solid var(--line);padding-top:5px}.tools .tool{color:#c6c3d0}.tools #create svg{border-radius:50%;background:#ffffff14;padding:4px;width:28px;height:28px;margin-left:-4px;margin-right:-4px}#scenarios{overflow:auto;overflow-x:hidden;min-height:0;padding:4px 0;border-top:1px solid var(--line)}.row{display:flex;align-items:center;position:relative;border:1px solid transparent;border-radius:12px;margin:2px 3px;--accent:#a4a7b2}.scenario{padding:5px 0 5px 10px;overflow:hidden;background:none!important}.scenario span{text-overflow:ellipsis;overflow:hidden;min-width:0;font-size:14px}.row svg,.chip svg,.preview svg{color:var(--accent)}.row:hover,.row:focus-within,.row.selected{background:color-mix(in srgb,var(--accent) 12%,transparent);border-color:color-mix(in srgb,var(--accent) 30%,transparent)}.selected:before{content:'';position:absolute;left:0;width:3px;height:14px;background:var(--accent);border-radius:4px}.more{display:none;opacity:0;border-radius:50%;font-size:18px;padding:4px 8px}#rail.open .more{display:block}.row:hover .more,.row:focus-within .more{opacity:1}
+.scenario-grip{display:none;position:relative;flex:none;align-self:stretch;width:36px;padding:0;color:#b8b4c3;cursor:grab;touch-action:none;border-radius:9px}.scenario-grip::before{content:'';position:absolute;left:13px;top:calc(50% - 6px);width:3px;height:3px;border-radius:50%;background:currentColor;box-shadow:6px 0 currentColor,0 5px currentColor,6px 5px currentColor,0 10px currentColor,6px 10px currentColor}#rail.open .scenario-grip{display:block}.scenario-grip:active{cursor:grabbing;transform:none}.row.reordering{background:rgb(255 255 255 / calc(.08 + var(--drag-intensity, 0) * .13));border-color:rgb(255 255 255 / calc(.18 + var(--drag-intensity, 0) * .35));box-shadow:0 0 calc(4px + var(--drag-intensity, 0) * 18px) rgb(209 193 255 / calc(var(--drag-intensity, 0) * .3));transform:scale(calc(1 + var(--drag-intensity, 0) * .02));transition:background .15s,border-color .15s,box-shadow .15s,transform .15s}
+#scenarios .row{transition:background .22s,border-color .22s,box-shadow .22s,transform .22s}
+#scenarios .scenario-grip:hover{background:transparent}
 #home{position:absolute;bottom:15px;left:9px;padding:0;width:34px;border-radius:10px}#home img{width:100%;display:block}#welcome{position:absolute;inset:0;display:grid;align-content:center;justify-items:center;gap:20px;pointer-events:none;transition:opacity .35s,transform .4s}#welcome img{width:76px;opacity:.45}#welcome h2{color:#d8d6dd;opacity:.6;font-size:clamp(23px,3vw,38px);font-weight:420}#welcome.gone{opacity:0;transform:translateY(-10px)}
 .conversation{position:absolute;top:80px;bottom:max(5.5vh,20px);left:50%;transform:translateX(-50%);width:min(740px,calc(100% - 150px));display:flex;flex-direction:column;justify-content:flex-end;pointer-events:none}.conversation>*{pointer-events:auto}#log{overflow:auto;display:flex;flex-direction:column;gap:16px;padding:0 6px;min-height:0}.bubble{max-width:90%;align-self:flex-end;background:#ffffff0d;border:1px solid #ffffff0f;border-radius:20px 20px 5px 20px;padding:12px 17px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}.bubble.reply{align-self:flex-start;border-radius:5px 20px 20px;background:#1d1d24}.bubble strong{display:block;font-size:14px;color:var(--accent);margin-bottom:5px}#composer{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:999px;background:#292930;border:1px solid rgba(255,255,255,.15);box-shadow:0 14px 40px #0003,inset 0 1px #ffffff08}#composer button,#historyToggle,#dismiss{width:40px;height:40px;display:grid;place-items:center;flex:none;border-radius:50%}#send{background:#cdcad7;color:#232229}#draft{width:100%;min-width:0;resize:none;background:none;border:0;padding:7px 2px;line-height:24px;max-height:120px;outline:none}#composer:focus-within{border-color:#ffffff49}#chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}.chip,.preview,.pill,.action{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:24px;padding:8px 13px;background:#ffffff0a}.chip{font-size:13px;max-width:100%;overflow-wrap:anywhere}.chip button{border-radius:50%}.chip.busy{color:var(--accent)}
 #history{position:absolute;right:18px;top:18px;z-index:4;width:44px;height:44px;border-radius:50%;overflow:hidden;background:#202027;transition:width .46s var(--ease),height .46s var(--ease),border-radius .46s var(--ease)}#history.open{width:min(340px,calc(100% - 32px));height:min(380px,75%);border-radius:20px}#historyToggle{position:absolute;right:1px;top:1px;z-index:1}#historyBody{height:100%;padding:20px;width:min(338px,calc(100vw - 34px));display:flex;align-items:flex-start;flex-direction:column;gap:16px;opacity:0;transition:opacity .12s}#history.open #historyBody{opacity:1;transition:opacity .24s .13s}#rooms{overflow:auto;width:100%;font-size:14px;color:#c5c2ce}#rooms button,#menu button{display:block;text-align:left;width:100%;padding:10px;border-radius:9px;overflow-wrap:anywhere}#rooms small{display:block;color:#a6a2b2}#rooms [aria-current=true]{background:#ffffff0a}
@@ -142,14 +145,19 @@ dialog{color:inherit;width:min(490px,calc(100vw - 24px));max-height:90dvh;paddin
 header.catalog-head{display:grid;grid-template-columns:1fr minmax(180px,270px) 40px;gap:18px;align-items:center;margin-bottom:clamp(24px,5vh,52px)}.catalog-head h2{font-size:clamp(24px,3vw,42px);line-height:1.15;letter-spacing:-.045em}.catalog-search{display:flex;align-items:center;gap:8px;padding:0 12px;border:1px solid var(--line);border-radius:24px;background:#ffffff06;color:#b1aeba}.catalog-search span{display:grid;place-items:center}.catalog-search input{border:0;background:none;padding:10px 0;min-width:0;font-size:14px}.catalog-search:focus-within{outline:1px solid #c0bccc}.round,#fresh{display:grid;place-items:center;width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:#ffffff08}
 #catalogList{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding-right:4px}#catalogList h3{margin:0 0 10px 0;font-weight:550;font-size:20px;letter-spacing:-.03em}#catalogList section+section{margin-top:clamp(26px,5vh,52px)}.catalog-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:clamp(18px,4vw,60px)}.catalog-row{display:flex;align-items:center;gap:12px;padding:12px 9px;border-bottom:1px solid #ffffff0f;border-radius:12px;transition:background .2s}.catalog-row:hover{background:#ffffff06}.catalog-detail{display:flex;align-items:center;min-width:0;gap:15px;flex:1;text-align:left;padding:4px;border-radius:9px}.catalog-detail:hover{background:transparent}.icon-tile{color:var(--accent);background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 12%,transparent),#ffffff02);box-shadow:inset 0 1px 0 #ffffff0c;border:1px solid #ffffff14;border-radius:14px;width:48px;height:48px;display:grid;place-items:center;flex:none}.icon-tile svg{width:24px;height:24px}.catalog-copy{display:grid;gap:5px;line-height:1.35;overflow-wrap:anywhere;min-width:0}.catalog-copy strong{font-weight:550}.catalog-copy>span,.catalog-empty{font-size:14px;color:#b6b3be}.connection{appearance:none;display:grid;place-items:center;width:25px;height:25px;border:1px solid #aaa8b564;border-radius:7px;background:#ffffff06;cursor:pointer;flex:none;margin:4px;transition:background .2s}.connection:checked{background:color-mix(in srgb,var(--accent) 27%,transparent);border-color:var(--accent)}.connection:after{content:'';border:solid #eceaf1;border-width:0 1.8px 1.8px 0;width:5px;height:10px;transform:translateY(-1px) rotate(45deg) scale(0);transition:transform .18s}.connection:checked:after{transform:translateY(-1px) rotate(45deg) scale(1)}
 .catalog-tools{display:flex;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:16px;margin-top:16px;font-size:14px}#libraryNotice:empty{display:none}#libraryNotice{padding-top:8px;color:#e5c4bd}
+.catalog-head .catalog-icon{display:grid;place-items:center;width:40px;height:40px;padding:0;border:1px solid var(--line);border-radius:50%;background:#ffffff08}.catalog-head .catalog-icon:hover{background:#ffffff14}
+header.catalog-head{grid-template-columns:1fr minmax(180px,270px) 40px 40px 40px;column-gap:10px}
+.scenario-detail{padding:10px 0;border-bottom:1px solid var(--line);line-height:1.5}.scenario-detail strong{display:block;color:#ceccd6;font-size:14px}.scenario-detail p{margin-top:5px;white-space:pre-wrap;overflow-wrap:anywhere}
 #fresh{position:absolute;z-index:4;right:72px;top:18px;width:44px;height:44px;background:#202027;box-shadow:inset 0 1px #ffffff09,0 12px 40px #0003}#fresh:hover,.round:hover{background:#ffffff12}#history{z-index:5}#home{width:auto;display:flex;align-items:center;gap:7px;height:34px;color:#cfccd8}#home img{width:34px}.brand-word{height:16px;width:100px;display:block}
 .logic-map{max-width:100%;min-width:0;margin-top:15px;white-space:normal}.map-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.map-head select{width:auto}.map-scroll{overflow-x:auto;max-width:100%}.map-track{display:flex;gap:10px;width:max-content;padding:12px 2px}.map-node{max-width:180px;border:1px solid var(--line);border-radius:12px;padding:8px 12px;text-align:left}.map-node[aria-pressed=true]{background:#968baa33}.map-info{font-size:14px;color:#cfccd6}
 @media(max-width:740px){header.catalog-head{grid-template-columns:1fr 40px;gap:14px;margin-bottom:18px}.catalog-search{grid-row:2;grid-column:1/-1}.catalog-grid{grid-template-columns:1fr}.catalog-row{padding:9px 2px}.icon-tile{width:42px;height:42px}.catalog{padding:20px 14px}.catalog-tools{gap:4px}.catalog-tools .pill{padding:7px 10px}.brand-word{display:none}#home:focus-visible .brand-word{display:block}}
+@media(max-width:740px){header.catalog-head{grid-template-columns:minmax(0,1fr) 40px 40px 40px;gap:8px}.catalog-head h2{grid-column:1/-1}.catalog-search{grid-row:2;grid-column:1}.catalog-head .catalog-icon,.catalog-head #libraryClose{grid-row:2}}
 @media(max-width:650px){#fresh{top:12px;right:66px}}
 @media(max-height:500px){.catalog{padding:12px 18px}.catalog-tools{padding-top:7px;margin-top:6px}header.catalog-head{margin-bottom:8px}}
 
 
 #fresh{z-index:6}@media(max-width:740px){#home{width:46px;height:auto;left:2px;flex-direction:column;gap:3px}#home .brand-word{display:block;width:46px;height:10px}}
+#home{left:9px;bottom:9px;width:auto;height:auto;display:flex;flex-direction:column;align-items:center;gap:4px}#home:hover{background:transparent}#home img{width:34px}#home .brand-word{display:block;width:100px;height:auto}@media(max-width:740px){#home{left:9px;bottom:9px}#home .brand-word{width:70px}}
 </style><link rel="stylesheet" href="/src/dokozavr.css"></head><body><main id="work" inert>
 <div class="ambient" aria-hidden="true"><div class="art" aria-hidden="true">
     <div class="orbit"></div>
@@ -162,30 +170,50 @@ header.catalog-head{display:grid;grid-template-columns:1fr minmax(180px,270px) 4
 <aside id="rail" class="glass" aria-label="Сценарии">
 <button id="railToggle" class="tool" aria-label="Сценарии" aria-expanded="false" data-icon="panel"><span>Сценарии</span></button>
 <nav id="scenarios" aria-label="Список сценариев"></nav>
-<div class="tools"><button id="libraryButton" class="tool" data-icon="library" aria-haspopup="dialog" aria-controls="library"><span>Библиотека</span></button></div></aside>
+<div class="tools"><button id="libraryButton" class="tool" data-icon="library" aria-haspopup="dialog" aria-controls="library"><span>Библиотека</span></button>
+<a class="tool" href="/workspace.html#/library" aria-label="Библиотека документов" data-icon="search"><span>Документы</span></a>
+<a class="tool" href="/workspace.html#/package-check" aria-label="Проверка комплекта PDF" data-icon="links"><span>Комплект PDF</span></a>
+<a class="tool" href="/workspace.html#/templates" aria-label="Создать документ" data-icon="pen"><span>Создать документ</span></a></div></aside>
 <button id="home" title="Докозавр · Вернуться к заставке" aria-label="Докозавр · Вернуться к заставке"><img src="/dokozavr/mark.svg" alt=""><svg aria-hidden="true" class="brand-word" viewBox="0 0 280 58" fill="none" stroke="currentColor" stroke-width="6.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 45v-8h32v8 M10 36q5-7 6-24h15v24"/><circle cx="56" cy="25" r="12"/><path d="M82 12v25m1-12 17-13m-13 11 15 14"/><circle cx="123" cy="25" r="12"/><path d="M147 15c15-10 29 6 9 10 21 0 12 20-9 10"/><circle cx="188" cy="25" r="12"/><path d="M200 13v24 M213 37V14q19-7 19 3 0 8-16 8 20-5 20 5 0 9-23 7 M248 14v36"/><circle cx="260" cy="25" r="12"/></svg></button>
 <div id="welcome"><img src="/dokozavr/mark.svg" alt=""><h2>Чем я могу помочь?</h2></div>
 <section class="conversation" aria-label="Переписка">
-<div id="log" role="log" aria-live="polite"></div><div id="chips"></div>
-<form id="composer"><div id="composer-picker" class="composer-picker" hidden></div><button type="button" id="attach" data-icon="clip" title="Прикрепить документ" aria-label="Прикрепить документ"></button><textarea id="draft" rows="1" placeholder="Сообщение · $ сценарий · @ документ" maxlength="4000" aria-label="Сообщение"></textarea><button id="send" data-icon="up" aria-label="Отправить" title="Отправить"></button></form>
-<input id="doc" type="file" hidden multiple accept=".pdf,.docx,.xlsx">
+<div id="log" role="log" aria-live="polite"></div><form id="composer" aria-label="Написать сообщение">
+  <div id="composer-picker" class="composer-picker" hidden></div>
+  <div class="scenario-fields">
+    <div id="scenario-options"></div>
+    <div id="chips"></div>
+    <textarea id="draft" rows="1" maxlength="4000"></textarea>
+    <p id="scenario-issue" role="status"></p>
+    <div class="composer-actions">
+      <button type="button" id="quick-scenario" aria-controls="composer-picker" aria-expanded="false">Сценарии</button>
+      <div class="composer-submit">
+        <button type="button" id="attach" aria-label="Прикрепить" title="Прикрепить" aria-controls="composer-picker" aria-expanded="false" data-icon="clip"></button>
+        <button type="submit" id="send" aria-label="Отправить" title="Отправить"></button>
+      </div>
+    </div>
+  </div>
+</form>
+<input id="doc" type="file" hidden multiple accept=".pdf,.docx,.xlsx,.txt,.md,.png,.jpg,.jpeg">
 </section>
 <button id="fresh" class="glass" data-icon="pen" aria-label="Новый чат" title="Новый чат"></button><section id="history" class="glass"><button id="historyToggle" data-icon="history" title="История чатов" aria-label="История чатов" aria-expanded="false"></button><div id="historyBody" inert><h2>История чатов</h2><div id="rooms"></div></div></section>
-<div id="menu" class="glass" hidden></div></main>
+</main>
+<div id="file-drop" aria-hidden="true" hidden></div>
 <dialog id="library" aria-labelledby="libraryTitle">
 <div class="catalog">
 <header class="catalog-head">
 <h2 id="libraryTitle">Библиотека сценариев</h2>
 <label class="catalog-search"><span data-icon="search"></span><input id="libraryQuery" type="search" aria-label="Поиск по названию и описанию" placeholder="Поиск сценариев"></label>
+<button id="imp" class="catalog-icon" data-icon="import" aria-label="Импорт настроек прототипа" title="Импорт настроек прототипа"></button><button id="exp" class="catalog-icon" data-icon="export" aria-label="Экспорт настроек прототипа" title="Экспорт настроек прототипа"></button>
 <button id="libraryClose" class="round" data-icon="close" aria-label="Закрыть библиотеку"></button>
 </header>
 <div id="catalogList"></div>
-<footer class="catalog-tools"><button id="create" class="pill">Создать сценарий</button><button id="imp" class="pill">Импорт</button><button id="exp" class="pill">Экспорт</button></footer>
 <p id="libraryNotice" role="status"></p></div></dialog>
 <dialog id="sheet" aria-labelledby="sheetTitle"><header><h2 id="sheetTitle"></h2><button id="dismiss" data-icon="close" aria-label="Закрыть"></button></header><div id="sheetBody"></div></dialog>
 <dialog id="transfer-consent" aria-labelledby="transfer-title">
   <h2 id="transfer-title">Отправка данных в DeepSeek</h2>
   <pre id="transfer-preview"></pre>
+  <img id="transfer-image" alt="Изображение, выбранное для отправки" hidden>
+  <a id="transfer-original" target="_blank" rel="noopener noreferrer" hidden>Открыть PDF этой версии</a>
   <form method="dialog">
     <button class="action" value="cancel" autofocus>Отмена</button>
     <button class="action primary" value="approve">Отправить в DeepSeek</button>

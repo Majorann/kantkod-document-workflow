@@ -63,6 +63,10 @@ export function createChatHistory({
   function scrollToLatest() {
     const log = $('log');
     log.scrollTop = log.scrollHeight;
+    const last = log.lastElementChild;
+    if (last?.classList.contains('reply') && last.offsetHeight > log.clientHeight) {
+      log.scrollTop += last.getBoundingClientRect().top - log.getBoundingClientRect().top;
+    }
   }
   function renderThread() {
     const log = $('log');
